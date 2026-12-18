@@ -1,0 +1,14 @@
+{
+  "name": "swagat-1.0",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.22.3" },
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "node --watch apps/api/server.mjs",
+    "dev:phone": "node --watch apps/phone-agent/server.mjs",
+    "contracts": "node packages/contracts/export-openapi.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

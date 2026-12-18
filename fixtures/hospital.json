@@ -1,0 +1,18 @@
+{
+  "departments": [{ "departmentId": "general", "name": "General Medicine" }],
+  "doctors": [{ "doctorId": "doctor-demo", "departmentId": "general", "name": "Dr. Demo" }],
+  "slots": [
+    { "slotId": "slot-1", "doctorId": "doctor-demo", "startsAt": "2030-01-15T09:00:00+05:30", "endsAt": "2030-01-15T09:30:00+05:30" },
+    { "slotId": "slot-2", "doctorId": "doctor-demo", "startsAt": "2030-01-15T09:30:00+05:30", "endsAt": "2030-01-15T10:00:00+05:30" }
+  ],
+  "patients": [
+    { "patientId": "100001", "name": "Demo Patient", "dateOfBirth": "1990-01-01", "gender": "undisclosed", "mobile": "+12025550101", "whatsappOptIn": true },
+    { "patientId": "100002", "name": "Second Demo Patient", "dateOfBirth": "1994-05-01", "gender": "undisclosed", "mobile": "+12025550102", "whatsappOptIn": false }
+  ],
+  "staff": [
+    { "staffId": "reception-demo", "role": "reception", "token": "mock-reception" },
+    { "staffId": "supervisor-demo", "role": "supervisor", "token": "mock-supervisor" },
+    { "staffId": "triage-demo", "role": "triage", "token": "mock-triage" },
+    { "staffId": "admin-demo", "role": "admin", "token": "mock-admin" }
+  ]
+}
