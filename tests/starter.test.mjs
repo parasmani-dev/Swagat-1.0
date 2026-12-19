@@ -8,6 +8,7 @@ import { createPhoneStub } from '../apps/phone-agent/server.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
 import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
 import { createMetaWhatsAppSender, verifyMetaWebhookChallenge, verifyMetaWebhookSignature } from '../apps/web/meta-whatsapp.mjs';
+import { createNotificationRunner } from '../apps/web/notification-worker.mjs';
 import { makeOpenApi } from '../packages/contracts/index.mjs';
 
 async function start(t, server) {
@@ -144,4 +145,22 @@ test('Meta webhook verification requires the signed raw body and challenge token
   assert.equal(verifyMetaWebhookSignature(body, signature, 'wrong'), false);
   assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'verify', challenge: 'abc', expectedToken: 'verify' }), 'abc');
   assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'wrong', challenge: 'abc', expectedToken: 'verify' }), null);
+});
+
+test('one appointment event reaches WhatsApp once and is safe to replay', async t => {
+  const origin = await start(t, createMockApi());
+  const request = api(origin);
+  const token = await verify(request, '100001');
+  const booked = await request('/appointments', { method: 'POST', token, key: 'cross-channel-1', body: booking('slot-1') });
+  assert.equal(booked.status, 201);
+  const sender = createMockWhatsAppSender();
+  const serviceApi = {
+    events: () => request('/notifications/events', { token: 'mock-service' }).then(result => result.data),
+    consent: (patientId) => request('/notifications/consent/' + patientId, { token: 'mock-service' }).then(result => result.data),
+    recordDelivery: (eventId, status) => request('/notifications/deliveries', { method: 'POST', token: 'mock-service', body: { eventId, status } }),
+  };
+  const run = createNotificationRunner({ serviceApi, sender });
+  assert.equal((await run()).filter(result => result.status === 'DELIVERED').length, 1);
+  assert.equal((await run()).filter(result => result.status === 'DELIVERED').length, 1);
+  assert.equal(sender.sent.size, 1);
 });
