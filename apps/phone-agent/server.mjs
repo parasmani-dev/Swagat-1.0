@@ -1,11 +1,19 @@
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { connectStreamTwiml } from './twiml.mjs';
+import { createCallRateLimiter } from './rate-limit.mjs';
 
 // Protocol fixture for developing the inbound carrier adapter on loopback.
 export function createPhoneStub() {
+  const limiter = createCallRateLimiter();
   return createServer((request, response) => {
     if (request.method === 'POST' && request.url === '/twilio/inbound') {
+      const caller = request.headers['x-demo-caller'] ?? request.socket.remoteAddress ?? 'unknown';
+      if (!limiter.allow(caller)) {
+        response.writeHead(429, { 'content-type': 'application/xml' });
+        response.end('<Response><Say>Please try again later.</Say><Hangup/></Response>');
+        return;
+      }
       request.resume();
       response.writeHead(200, { 'content-type': 'application/xml', 'cache-control': 'no-store' });
       response.end(connectStreamTwiml({ websocketUrl: 'wss://voice.example.invalid/twilio/media' }));

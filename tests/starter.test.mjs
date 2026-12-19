@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createMockApi } from '../apps/api/server.mjs';
 import { createPhoneStub } from '../apps/phone-agent/server.mjs';
+import { createCallRateLimiter } from '../apps/phone-agent/rate-limit.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
 import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
 import { createMetaWhatsAppSender, verifyMetaWebhookChallenge, verifyMetaWebhookSignature } from '../apps/web/meta-whatsapp.mjs';
@@ -102,6 +103,16 @@ test('phone fixture returns a Twilio Connect/Stream response', async t => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /application\/xml/);
   assert.match(await response.text(), /<Connect><Stream url="wss:\/\/voice\.example\.invalid\/twilio\/media">/);
+});
+
+test('phone rate limiter blocks repeated callers within its window', () => {
+  let now = 0;
+  const limiter = createCallRateLimiter({ limit: 2, windowMs: 1000, clock: () => now });
+  assert.equal(limiter.allow('+12025550101'), true);
+  assert.equal(limiter.allow('+12025550101'), true);
+  assert.equal(limiter.allow('+12025550101'), false);
+  now = 1001;
+  assert.equal(limiter.allow('+12025550101'), true);
 });
 
 test('patient portal serves the installable shell and shared client surface', async t => {
