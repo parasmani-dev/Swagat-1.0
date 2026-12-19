@@ -33,6 +33,14 @@ export function createPatientApi({ baseUrl, accessToken, fetcher } = {}) {
   };
 }
 
+export function createPatientAuthApi({ baseUrl, fetcher } = {}) {
+  const request = createApiClient({ baseUrl, fetcher });
+  return {
+    startVerification: (patientId) => request('/verification/challenges', { method: 'POST', body: { patientId } }),
+    confirmVerification: (challengeId, code) => request('/verification/confirm', { method: 'POST', body: { challengeId, code } }),
+  };
+}
+
 export function createNotificationApi({ baseUrl = 'http://127.0.0.1:4100/v1', serviceToken = 'mock-service', fetcher } = {}) {
   const request = createApiClient({ baseUrl, token: serviceToken, fetcher });
   return {
