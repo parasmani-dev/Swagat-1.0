@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createMockApi } from '../apps/api/server.mjs';
 import { createPhoneStub } from '../apps/phone-agent/server.mjs';
+import { createWebServer } from '../apps/web/server.mjs';
 import { makeOpenApi } from '../packages/contracts/index.mjs';
 
 async function start(t, server) {
@@ -97,4 +98,14 @@ test('phone fixture returns a Twilio Connect/Stream response', async t => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /application\/xml/);
   assert.match(await response.text(), /<Connect><Stream url="wss:\/\/voice\.example\.invalid\/twilio\/media">/);
+});
+
+test('patient portal serves the installable shell and shared client surface', async t => {
+  const origin = await start(t, createWebServer());
+  const page = await fetch(origin + '/');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Swagat patient portal/);
+  const manifest = await fetch(origin + '/manifest.json');
+  assert.equal(manifest.status, 200);
+  assert.equal((await manifest.json()).display, 'standalone');
 });

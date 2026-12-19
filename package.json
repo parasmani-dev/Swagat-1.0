@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "node --watch apps/api/server.mjs",
     "dev:phone": "node --watch apps/phone-agent/server.mjs",
+    "dev:web": "node --watch apps/web/server.mjs",
     "contracts": "node packages/contracts/export-openapi.mjs",
     "test": "node --test tests/*.test.mjs"
   }

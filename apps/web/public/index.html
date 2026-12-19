@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#14365d"><link rel="manifest" href="/manifest.json"><link rel="stylesheet" href="/styles.css"><title>Swagat patient portal</title></head>
+  <body><main class="shell">
+    <header class="brand"><span class="mark">S</span><div><strong>Swagat</strong><small>Patient access</small></div></header>
+    <section class="hero"><p class="eyebrow">Self-service portal</p><h1>Continue your hospital request</h1><p>Check the directory, view appointment status, and continue through a secure patient session.</p></section>
+    <section class="notice" aria-live="polite" id="status">Connect the portal to the mock API to load patient services.</section>
+    <section class="grid"><article class="card"><h2>Hospital directory</h2><p>Find departments and doctors before starting a request.</p><button id="load-directory">Load directory</button><div id="directory"></div></article>
+    <article class="card"><h2>Appointment status</h2><p>Private appointment details appear after patient sign-in.</p><label>Appointment reference<input id="appointment-id" placeholder="appointment ID"></label><button id="load-appointment">View appointment</button><div id="appointment"></div></article></section>
+    <footer>Phone calls remain the primary entry point. This portal supports the same verified patient workflows.</footer>
+  </main><script type="module" src="/app.js"></script></body>
+</html>
