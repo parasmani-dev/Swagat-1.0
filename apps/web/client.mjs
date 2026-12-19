@@ -16,3 +16,19 @@ export function createApiClient({ baseUrl = 'http://127.0.0.1:4100/v1', token, f
     return result;
   };
 }
+
+export function createPatientApi({ baseUrl, accessToken, fetcher } = {}) {
+  const request = createApiClient({ baseUrl, token: accessToken, fetcher });
+  return {
+    departments: () => request('/directory/departments'),
+    doctors: (departmentId) => request('/directory/doctors?departmentId=' + encodeURIComponent(departmentId)),
+    slots: (doctorId) => request('/slots?doctorId=' + encodeURIComponent(doctorId)),
+    book: (slotId, requestKey) => request('/appointments', {
+      method: 'POST', body: { slotId, confirmedByPatient: true }, requestKey,
+    }),
+    appointment: (appointmentId) => request('/appointments/' + encodeURIComponent(appointmentId)),
+    reschedule: (appointmentId, slotId, requestKey) => request('/appointments/' + encodeURIComponent(appointmentId) + '/reschedule', {
+      method: 'POST', body: { slotId, confirmedByPatient: true }, requestKey,
+    }),
+  };
+}
