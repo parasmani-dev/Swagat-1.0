@@ -33,6 +33,10 @@ Invoke-RestMethod "$swagatApi/notifications/events" -Headers @{ Authorization = 
 
 Patient `100001` has WhatsApp opt-in and `100002` has opted out. Use `mock-service` for agent escalation and notification calls, `mock-supervisor` to assign, and `mock-triage` to accept an assigned case. Fixture details are in `fixtures/hospital.json`.
 
+### WhatsApp Phase 2
+
+`apps/web/meta-whatsapp.mjs` is the provider adapter. It sends approved template messages to Meta's Graph API, validates the recipient format, passes the event ID as the idempotency key, and verifies Meta's `X-Hub-Signature-256` webhook signature. `apps/web/notification-worker.mjs` consumes appointment events, checks WhatsApp opt-in, sends the template, and records the delivery result. Keep Meta credentials in environment variables and use `createMockWhatsAppSender` for local tests.
+
 ## Team branches
 
 | Owner | Start with | Branch |

@@ -4,9 +4,10 @@
   <body><main class="shell">
     <header class="brand"><span class="mark">S</span><div><strong>Swagat</strong><small>Patient access</small></div></header>
     <section class="hero"><p class="eyebrow">Self-service portal</p><h1>Continue your hospital request</h1><p>Check the directory, view appointment status, and continue through a secure patient session.</p></section>
-    <section class="notice" aria-live="polite" id="status">Connect the portal to the mock API to load patient services.</section>
-    <section class="grid"><article class="card"><h2>Hospital directory</h2><p>Find departments and doctors before starting a request.</p><button id="load-directory">Load directory</button><div id="directory"></div></article>
-    <article class="card"><h2>Appointment status</h2><p>Private appointment details appear after patient sign-in.</p><label>Appointment reference<input id="appointment-id" placeholder="appointment ID"></label><button id="load-appointment">View appointment</button><div id="appointment"></div></article></section>
+    <section class="notice" aria-live="polite" id="status">Sign in with your numeric patient ID to access private services.</section>
+    <section class="grid"><article class="card" id="auth-card"><h2>Patient sign-in</h2><p>Verify your patient ID before viewing or changing appointments.</p><label>Numeric patient ID<input id="patient-id" inputmode="numeric" placeholder="100001"></label><button id="start-verification">Send verification</button><div id="verification"></div></article>
+    <article class="card"><h2>Hospital directory</h2><p>Browse departments and doctors.</p><button id="load-directory">Load directory</button><div id="directory"></div></article>
+    <article class="card private" id="appointment-card"><h2>Book an appointment</h2><p>Choose from verified available slots.</p><button id="load-slots">Load available slots</button><div id="slots"></div><div id="appointment"></div></article></section>
     <footer>Phone calls remain the primary entry point. This portal supports the same verified patient workflows.</footer>
   </main><script type="module" src="/app.js"></script></body>
 </html>

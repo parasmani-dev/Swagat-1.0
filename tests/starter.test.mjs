@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createMockApi } from '../apps/api/server.mjs';
 import { createPhoneStub } from '../apps/phone-agent/server.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
+import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
+import { createMetaWhatsAppSender, verifyMetaWebhookChallenge, verifyMetaWebhookSignature } from '../apps/web/meta-whatsapp.mjs';
+import { createNotificationRunner } from '../apps/web/notification-worker.mjs';
 import { makeOpenApi } from '../packages/contracts/index.mjs';
 
 async function start(t, server) {
@@ -108,4 +112,55 @@ test('patient portal serves the installable shell and shared client surface', as
   const manifest = await fetch(origin + '/manifest.json');
   assert.equal(manifest.status, 200);
   assert.equal((await manifest.json()).display, 'standalone');
+});
+
+test('WhatsApp worker respects opt-in and deduplicates by appointment event', async () => {
+  const sender = createMockWhatsAppSender();
+  const consent = async patientId => ({ whatsappOptIn: patientId === '100001' });
+  const deliver = createWhatsAppNotificationWorker({ serviceApi: { consent }, sender });
+  const event = { eventId: 'event-1', type: 'appointment.confirmed', patientId: '100001', appointmentId: 'appt-1' };
+  assert.equal((await deliver(event)).status, 'DELIVERED');
+  assert.equal((await deliver(event)).status, 'DELIVERED');
+  assert.equal(sender.sent.size, 1);
+  assert.equal((await deliver({ ...event, eventId: 'event-2', patientId: '100002' })).reason, 'NO_WHATSAPP_OPT_IN');
+  assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
+});
+
+test('Meta WhatsApp sender builds a template request and returns message ID', async () => {
+  let request;
+  const sender = createMetaWhatsAppSender({ accessToken: 'token', phoneNumberId: 'phone', fetcher: async (url, options) => {
+    request = { url, options };
+    return new Response(JSON.stringify({ messages: [{ id: 'wamid.demo' }] }), { status: 200 });
+  } });
+  assert.deepEqual(await sender.sendTemplate({ idempotencyKey: 'event-1', recipient: '+12025550101', template: 'swagat_appointment_confirmed', parameters: ['15 Jan'] }), { status: 'SENT', messageId: 'wamid.demo' });
+  assert.match(request.url, /graph\.facebook\.com\/v22\.0\/phone\/messages/);
+  assert.equal(JSON.parse(request.options.body).template.name, 'swagat_appointment_confirmed');
+  assert.equal(request.options.headers['x-idempotency-key'], 'event-1');
+});
+
+test('Meta webhook verification requires the signed raw body and challenge token', () => {
+  const body = Buffer.from('{"entry":[]}');
+  const signature = 'sha256=' + createHmac('sha256', 'secret').update(body).digest('hex');
+  assert.equal(verifyMetaWebhookSignature(body, signature, 'secret'), true);
+  assert.equal(verifyMetaWebhookSignature(body, signature, 'wrong'), false);
+  assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'verify', challenge: 'abc', expectedToken: 'verify' }), 'abc');
+  assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'wrong', challenge: 'abc', expectedToken: 'verify' }), null);
+});
+
+test('one appointment event reaches WhatsApp once and is safe to replay', async t => {
+  const origin = await start(t, createMockApi());
+  const request = api(origin);
+  const token = await verify(request, '100001');
+  const booked = await request('/appointments', { method: 'POST', token, key: 'cross-channel-1', body: booking('slot-1') });
+  assert.equal(booked.status, 201);
+  const sender = createMockWhatsAppSender();
+  const serviceApi = {
+    events: () => request('/notifications/events', { token: 'mock-service' }).then(result => result.data),
+    consent: (patientId) => request('/notifications/consent/' + patientId, { token: 'mock-service' }).then(result => result.data),
+    recordDelivery: (eventId, status) => request('/notifications/deliveries', { method: 'POST', token: 'mock-service', body: { eventId, status } }),
+  };
+  const run = createNotificationRunner({ serviceApi, sender });
+  assert.equal((await run()).filter(result => result.status === 'DELIVERED').length, 1);
+  assert.equal((await run()).filter(result => result.status === 'DELIVERED').length, 1);
+  assert.equal(sender.sent.size, 1);
 });
