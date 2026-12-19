@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -6,6 +7,7 @@ import { createMockApi } from '../apps/api/server.mjs';
 import { createPhoneStub } from '../apps/phone-agent/server.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
 import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
+import { createMetaWhatsAppSender, verifyMetaWebhookChallenge, verifyMetaWebhookSignature } from '../apps/web/meta-whatsapp.mjs';
 import { makeOpenApi } from '../packages/contracts/index.mjs';
 
 async function start(t, server) {
@@ -121,4 +123,25 @@ test('WhatsApp worker respects opt-in and deduplicates by appointment event', as
   assert.equal(sender.sent.size, 1);
   assert.equal((await deliver({ ...event, eventId: 'event-2', patientId: '100002' })).reason, 'NO_WHATSAPP_OPT_IN');
   assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
+});
+
+test('Meta WhatsApp sender builds a template request and returns message ID', async () => {
+  let request;
+  const sender = createMetaWhatsAppSender({ accessToken: 'token', phoneNumberId: 'phone', fetcher: async (url, options) => {
+    request = { url, options };
+    return new Response(JSON.stringify({ messages: [{ id: 'wamid.demo' }] }), { status: 200 });
+  } });
+  assert.deepEqual(await sender.sendTemplate({ idempotencyKey: 'event-1', recipient: '+12025550101', template: 'swagat_appointment_confirmed', parameters: ['15 Jan'] }), { status: 'SENT', messageId: 'wamid.demo' });
+  assert.match(request.url, /graph\.facebook\.com\/v22\.0\/phone\/messages/);
+  assert.equal(JSON.parse(request.options.body).template.name, 'swagat_appointment_confirmed');
+  assert.equal(request.options.headers['x-idempotency-key'], 'event-1');
+});
+
+test('Meta webhook verification requires the signed raw body and challenge token', () => {
+  const body = Buffer.from('{"entry":[]}');
+  const signature = 'sha256=' + createHmac('sha256', 'secret').update(body).digest('hex');
+  assert.equal(verifyMetaWebhookSignature(body, signature, 'secret'), true);
+  assert.equal(verifyMetaWebhookSignature(body, signature, 'wrong'), false);
+  assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'verify', challenge: 'abc', expectedToken: 'verify' }), 'abc');
+  assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'wrong', challenge: 'abc', expectedToken: 'verify' }), null);
 });
