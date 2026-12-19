@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { createMockApi } from '../apps/api/server.mjs';
 import { createPhoneStub } from '../apps/phone-agent/server.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
+import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
 import { makeOpenApi } from '../packages/contracts/index.mjs';
 
 async function start(t, server) {
@@ -108,4 +109,16 @@ test('patient portal serves the installable shell and shared client surface', as
   const manifest = await fetch(origin + '/manifest.json');
   assert.equal(manifest.status, 200);
   assert.equal((await manifest.json()).display, 'standalone');
+});
+
+test('WhatsApp worker respects opt-in and deduplicates by appointment event', async () => {
+  const sender = createMockWhatsAppSender();
+  const consent = async patientId => ({ whatsappOptIn: patientId === '100001' });
+  const deliver = createWhatsAppNotificationWorker({ serviceApi: { consent }, sender });
+  const event = { eventId: 'event-1', type: 'appointment.confirmed', patientId: '100001', appointmentId: 'appt-1' };
+  assert.equal((await deliver(event)).status, 'DELIVERED');
+  assert.equal((await deliver(event)).status, 'DELIVERED');
+  assert.equal(sender.sent.size, 1);
+  assert.equal((await deliver({ ...event, eventId: 'event-2', patientId: '100002' })).reason, 'NO_WHATSAPP_OPT_IN');
+  assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
 });

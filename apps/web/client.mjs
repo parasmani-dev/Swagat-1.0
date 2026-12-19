@@ -32,3 +32,14 @@ export function createPatientApi({ baseUrl, accessToken, fetcher } = {}) {
     }),
   };
 }
+
+export function createNotificationApi({ baseUrl = 'http://127.0.0.1:4100/v1', serviceToken = 'mock-service', fetcher } = {}) {
+  const request = createApiClient({ baseUrl, token: serviceToken, fetcher });
+  return {
+    events: () => request('/notifications/events'),
+    consent: (patientId) => request('/notifications/consent/' + encodeURIComponent(patientId)),
+    recordDelivery: (eventId, status) => request('/notifications/deliveries', {
+      method: 'POST', body: { eventId, status },
+    }),
+  };
+}
