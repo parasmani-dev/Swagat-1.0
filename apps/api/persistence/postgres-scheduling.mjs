@@ -93,7 +93,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       if (!slot || Date.parse(slot.startsAt) <= clock()) reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
       const result = {
         appointmentId: existing?.appointmentId ?? null, patientId: actor.id,
-        slotId: body.slotId, status: 'CONFIRMED',
+        slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
       };
       if (reschedule) {
         await db.query('UPDATE swagat_appointments SET slot_id = $1 WHERE appointment_id = $2', [body.slotId, result.appointmentId]);

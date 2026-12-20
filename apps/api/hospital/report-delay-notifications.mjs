@@ -40,7 +40,7 @@ export async function reconcileReviewApproval(db, order, report, booking, review
 
 export function createReportDelayNotifications(pool, reject) {
   async function route(db, eventId) {
-    const { rows: [item] } = await db.query(`SELECT n.*, a.status AS approval_status, p.whatsapp_opt_in, p.sms_opt_in, p.mobile,
+    const { rows: [item] } = await db.query(`SELECT n.*, COALESCE(n.claim_until > clock_timestamp(), false) AS claimed, a.status AS approval_status, p.whatsapp_opt_in, p.sms_opt_in, p.mobile,
       r.payload AS report, ap.slot_id AS current_review_slot, ap.status AS review_status, e.payload AS event, receipt.status AS delivery_status
       FROM swagat_report_delay_notifications n
       JOIN swagat_diagnostic_orders o ON o.order_id = n.order_id
@@ -69,7 +69,7 @@ export function createReportDelayNotifications(pool, reject) {
         await db.query('SELECT event_id FROM swagat_report_delay_notifications WHERE event_id = $1 FOR UPDATE', [params.eventId]);
         const { item, response } = await route(db, params.eventId);
         if (response.channel === 'NONE') return response;
-        if (item.claim_until && Date.parse(item.claim_until) > Date.now()) return { channel: 'NONE', recipient: null, callbackCaseId: null, reason: 'IN_PROGRESS' };
+        if (item.claimed) return { channel: 'NONE', recipient: null, callbackCaseId: null, reason: 'IN_PROGRESS' };
         await db.query("UPDATE swagat_report_delay_notifications SET claim_until = now() + interval '5 minutes' WHERE event_id = $1", [params.eventId]);
         return response;
       });

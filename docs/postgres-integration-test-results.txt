@@ -1,0 +1,53 @@
+
+> swagat-1.0@0.1.0 test
+> node --test tests/*.test.mjs
+
+✔ consultation cancellation requires confirmation, preserves history and releases exactly one reservation (1512.0701ms)
+✔ concurrent cancellation competes safely with rescheduling and another patient booking (438.7337ms)
+✔ scan-only cancellation preserves the review and queues restricted staff follow-up (632.2144ms)
+✔ review-only cancellation closes pending approval and stops outdated delay notifications, while scan/report continue (364.0539ms)
+✔ both linked cancellations are atomic, including when one appointment has started (357.5678ms)
+✔ pending appointment cancellation releases the hold and keeps the historical record (417.8669ms)
+✔ cancellation and delayed-review approval serialize on the same diagnostic order (383.6992ms)
+✔ call disconnect after committed cancellation is safe to retry from a new verified session (403.5373ms)
+✔ invalid cancellation targets and confirmation boundaries leave appointments unchanged (480.3383ms)
+✔ appointment cancellation supersedes older notifications and persistent claims prevent concurrent/restarted sends (1116.7985ms)
+✔ expired slots cannot be offered or reserved and existing appointments remain queryable (388.3584ms)
+✔ two patients concurrently rescheduling existing reviews compete for one replacement slot (1171.9283ms)
+ℹ Concurrent review rescheduling: 409 / 200; one replacement secured; losing review and both scans retained; one rescheduling event; winner retry stable.
+✔ migrations 001–006 initialize a completely empty PostgreSQL database and safely rerun (1171.037ms)
+ℹ Fresh database: empty before startup; all six migrations applied; appointment and notification retained on rerun.
+✔ upgrading populated pre-delay/pre-cancellation PostgreSQL database preserves appointments and backfills once (718.9676ms)
+ℹ Existing database: applied 001–003, seeded four legacy appointments, receipt, idempotency record and registration; upgraded 004–006; preserved all rows, backfilled one approval/event, reran startup and released/rebooked legacy reservations.
+✔ every PostgreSQL /v1 OpenAPI operation accepts a documented request and returns a schema-valid response (2294.4591ms)
+ℹ 35/35 versioned operations exercised; 29 secured operations rejected missing and invalid bearer tokens; 16 input operations rejected invalid JSON objects; 119 response bodies validated. Root health and served specification also verified.
+▶ PostgreSQL booking is exclusive across servers and durable on retry
+  ✔ verification provider, single-use challenges, and shared session access (517.3565ms)
+  ✔ persistent staff permissions and atomic escalation ownership (118.342ms)
+  ✔ confirmed scan and review remain linked and delay moves only the approved review (579.8622ms)
+  ✔ synthetic hospital adapter implements lookup, reconciliation, and cancellation (30.0382ms)
+  ✔ failed review change keeps both original reservations and creates no event (89.5709ms)
+  ✔ after-call delay routes by current consent and supersedes stale approval requests (386.0029ms)
+✔ PostgreSQL booking is exclusive across servers and durable on retry (3177.4043ms)
+ℹ Competition: 409 / 201; concurrent retries: same appointment; three committed consultation events; diagnostic and adapter checks passed.
+✔ committed OpenAPI matches the shared contract (15.2861ms)
+✔ verified patient can book and reschedule; retries emit one event per change (188.3488ms)
+✔ competing mock bookings have one winner (19.1614ms)
+✔ supervisor assigns the sensitive case and the assigned nurse can accept it (39.6872ms)
+✔ phone fixture returns a Twilio Connect/Stream response (5.0309ms)
+✔ phone rate limiter blocks repeated callers within its window (0.2537ms)
+✔ patient portal serves the installable shell and shared client surface (11.0007ms)
+✔ WhatsApp worker respects opt-in and deduplicates by appointment event (0.5533ms)
+✔ Meta WhatsApp sender builds a template request and returns message ID (0.8598ms)
+✔ Meta webhook verification requires the signed raw body and challenge token (0.6764ms)
+✔ one appointment event reaches WhatsApp once and is safe to replay (65.953ms)
+✔ mock consultation cancellation is confirmed, idempotent, and does not revive cancelled appointments (109.1017ms)
+✔ mock notification routing suppresses obsolete confirmations and replays of delivered cancellations (164.8404ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6633.0374

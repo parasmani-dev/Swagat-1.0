@@ -101,13 +101,13 @@ export function makeOpenApi() {
     const parameters = [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) =>
       ({ name, in: 'path', required: true, schema: name === 'patientId' ? id : string }));
     if (options.query) parameters.push({ name: options.query, in: 'query', schema: string });
-    if (options.key) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true, schema: string });
+    if (options.key) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true, schema: { ...string, maxLength: 200 } });
     const responses = { [options.success ?? 200]: {
       description: 'Success', content: json(options.array ? list(output) : ref(output)),
     } };
     for (const [code, description] of Object.entries({
       400: 'Invalid input', 401: 'Authentication required', 403: 'Action forbidden',
-      404: 'Record unavailable', 409: 'Conflict', 429: 'Too many attempts',
+      404: 'Record unavailable', 409: 'Conflict', 429: 'Too many attempts', 500: 'Internal server error',
     })) responses[code] = { description, content: json(ref('Error')) };
     if (options.postgresOnly) responses[503] = { description: 'PostgreSQL required', content: json(ref('Error')) };
     (paths[path] ??= {})[method.toLowerCase()] = {
@@ -138,7 +138,7 @@ export function validateInput(name, body) {
     if (field.maxLength && typeof value === 'string' && value.length > field.maxLength) return 'Invalid value: ' + key;
     if (field.pattern && !new RegExp(field.pattern).test(value)) return 'Invalid format: ' + key;
     if (field.enum && !field.enum.includes(value)) return 'Invalid value: ' + key;
-    if (field.format === 'date-time' && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.test(value) || !Number.isFinite(Date.parse(value)) || !Number.isFinite(Date.parse(value.slice(0, 10) + 'T00:00:00Z')) || new Date(value.slice(0, 10) + 'T00:00:00Z').toISOString().slice(0, 10) !== value.slice(0, 10))) {
+    if (field.format === 'date-time' && (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(value) || !Number.isFinite(Date.parse(value)) || !Number.isFinite(Date.parse(value.slice(0, 10) + 'T00:00:00Z')) || new Date(value.slice(0, 10) + 'T00:00:00Z').toISOString().slice(0, 10) !== value.slice(0, 10))) {
       return 'Invalid timestamp: ' + key;
     }
     if (field.format === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) ||

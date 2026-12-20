@@ -92,7 +92,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     }
     const result = {
       appointmentId: existing?.appointmentId ?? randomUUID(),
-      patientId: actor.id, slotId: body.slotId, status: 'CONFIRMED',
+      patientId: actor.id, slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
     };
     appointments.set(result.appointmentId, result);
     requests.set(scope, { slotId: body.slotId, result });
@@ -242,12 +242,15 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         const match = url.pathname.match(pattern);
         if (method !== request.method || !match) continue;
         const actor = await authenticate(request, options.auth);
+        const params = match.groups ?? {};
+        if (params.patientId && !/^\d+$/.test(params.patientId)) reject(400, 'INVALID_INPUT', 'Patient ID must contain digits only.');
+        if (options.query && url.searchParams.has(options.query) && !url.searchParams.get(options.query).trim()) reject(400, 'INVALID_INPUT', 'Query value cannot be empty.');
         const body = options.input ? await bodyFrom(request) : undefined;
         const problem = options.input && validateInput(options.input, body);
         if (problem) reject(400, 'INVALID_INPUT', problem);
         const handler = scheduling?.[operation] ?? handlers[operation];
         if (!handler) reject(503, 'POSTGRES_REQUIRED', 'This workflow requires PostgreSQL mode.');
-        const result = await handler({ request, actor, body, operation, url, params: match.groups ?? {} });
+        const result = await handler({ request, actor, body, operation, url, params });
         return json(response, options.success ?? 200, result);
       }
       return json(response, 404, { code: 'NOT_FOUND', message: 'Route unavailable.' });

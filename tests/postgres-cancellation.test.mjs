@@ -244,9 +244,15 @@ test('pending appointment cancellation releases the hold and keeps the historica
   const booked = await api('/appointments', booking('slot-1'), patient, 'booking');
   await admin.query(`UPDATE ${schema}.swagat_appointments SET status = 'PENDING' WHERE appointment_id = $1`, [booked.data.appointmentId]);
   assert.equal((await api('/slots')).data.some(slot => slot.slotId === 'slot-1'), false);
+  const pendingMove = await api('/appointments/' + booked.data.appointmentId + '/reschedule', booking('slot-2'), patient, 'pending-move');
+  assert.equal(pendingMove.status, 200);
+  assert.equal(pendingMove.data.status, 'PENDING');
+  assert.deepEqual((await api('/appointments/' + booked.data.appointmentId, undefined, patient)).data, pendingMove.data);
+  assert.ok((await api('/slots')).data.some(slot => slot.slotId === 'slot-1'));
+  assert.ok(!(await api('/slots')).data.some(slot => slot.slotId === 'slot-2'));
   const cancelled = await api('/appointments/' + booked.data.appointmentId + '/cancel', cancel, patient, 'pending-cancel');
   assert.equal(cancelled.data.status, 'CANCELLED');
-  assert.equal((await api('/appointments', booking('slot-1'), other, 'after-release')).status, 201);
+  assert.equal((await api('/appointments', booking('slot-2'), other, 'after-release')).status, 201);
   assert.equal((await api('/appointments/' + booked.data.appointmentId, undefined, patient)).data.status, 'CANCELLED');
 });
 

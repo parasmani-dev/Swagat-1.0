@@ -3,7 +3,7 @@ import { transaction } from '../hospital/synthetic-adapter.mjs';
 export function createAppointmentNotifications(pool, reject) {
   async function resolveRoute(db, eventId) {
     const { rows: [item] } = await db.query(`SELECT e.payload, a.status AS appointment_status, p.whatsapp_opt_in, p.mobile,
-      receipt.status AS receipt_status, c.claim_until,
+      receipt.status AS receipt_status, COALESCE(c.claim_until > clock_timestamp(), false) AS claimed,
       EXISTS (SELECT 1 FROM swagat_events newer WHERE newer.payload->>'appointmentId' = e.payload->>'appointmentId'
         AND newer.sequence > e.sequence AND newer.payload->>'type' IN ('appointment.confirmed','appointment.rescheduled','appointment.cancelled')) AS superseded
       FROM swagat_events e LEFT JOIN swagat_appointments a ON a.appointment_id = e.payload->>'appointmentId'
@@ -25,7 +25,7 @@ export function createAppointmentNotifications(pool, reject) {
         await db.query('SELECT event_id FROM swagat_events WHERE event_id = $1 FOR UPDATE', [params.eventId]);
         const { item, response } = await resolveRoute(db, params.eventId);
         if (response.channel === 'NONE') return response;
-        if (item.claim_until && Date.parse(item.claim_until) > Date.now()) return { channel: 'NONE', recipient: null, reason: 'IN_PROGRESS' };
+        if (item.claimed) return { channel: 'NONE', recipient: null, reason: 'IN_PROGRESS' };
         await db.query(`INSERT INTO swagat_appointment_notification_claims (event_id, claim_until) VALUES ($1,now() + interval '5 minutes')
           ON CONFLICT (event_id) DO UPDATE SET claim_until = EXCLUDED.claim_until`, [params.eventId]);
         return response;
