@@ -2,6 +2,7 @@ const templates = {
   'appointment.confirmed': 'swagat_appointment_confirmed',
   'appointment.rescheduled': 'swagat_appointment_rescheduled',
   'appointment.cancelled': 'swagat_appointment_cancelled',
+  'report.delayed': 'swagat_report_delayed',
 };
 
 export function createWhatsAppNotificationWorker({ serviceApi, sender, clock = () => new Date().toISOString() }) {
@@ -11,10 +12,10 @@ export function createWhatsAppNotificationWorker({ serviceApi, sender, clock = (
     const consent = await serviceApi.consent(event.patientId);
     if (!consent.whatsappOptIn) return { eventId: event.eventId, status: 'SKIPPED', reason: 'NO_WHATSAPP_OPT_IN' };
     const recipient = serviceApi.recipient ? (await serviceApi.recipient(event.patientId)).recipient : undefined;
-    if (serviceApi.recipient && !recipient) return { eventId: event.eventId, status: 'SKIPPED', reason: 'NO_WHATSAPP_OPT_IN' };
+    if (!recipient) return { eventId: event.eventId, status: 'SKIPPED', reason: 'NO_RECIPIENT' };
     const result = await sender.sendTemplate({
-      ...(recipient ? { recipient } : {}),
       idempotencyKey: event.eventId,
+      recipient,
       patientId: event.patientId,
       template: templates[event.type],
       appointmentId: event.appointmentId,

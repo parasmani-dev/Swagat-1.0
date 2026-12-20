@@ -97,7 +97,7 @@ test('consultation cancellation requires confirmation, preserves history and rel
   assert.equal(cancelled.length, 1);
   assert.equal(cancelled[0].appointmentId, created.data.appointmentId);
   const sender = createMockWhatsAppSender();
-  const deliver = createWhatsAppNotificationWorker({ serviceApi: { consent: async () => ({ whatsappOptIn: true }) }, sender });
+  const deliver = createWhatsAppNotificationWorker({ serviceApi: { consent: async () => ({ whatsappOptIn: true }), recipient: async () => ({ recipient: '+12025550101' }) }, sender });
   assert.equal((await deliver(cancelled[0])).status, 'DELIVERED');
   assert.equal(sender.sent.size, 1);
   let captured;

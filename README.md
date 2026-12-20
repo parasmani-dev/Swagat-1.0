@@ -37,6 +37,8 @@ Patient `100001` has WhatsApp opt-in and `100002` has opted out. Use `mock-servi
 
 `apps/web/meta-whatsapp.mjs` is the provider adapter. It sends approved template messages to Meta's Graph API, validates the recipient format, passes the event ID as the idempotency key, and verifies Meta's `X-Hub-Signature-256` webhook signature. `apps/web/notification-worker.mjs` consumes appointment events, checks WhatsApp opt-in, sends the template, and records the delivery result. Keep Meta credentials in environment variables and use `createMockWhatsAppSender` for local tests.
 
+The current Meta test setup uses these parameter-free Utility templates in `en_US`: `swagat_appointment_confirmed`, `swagat_appointment_rescheduled`, `swagat_appointment_cancelled`, and `swagat_report_delayed`. Portal URLs and template variables are intentionally deferred until the patient portal is deployed.
+
 ## Team branches
 
 | Owner | Start with | Branch |

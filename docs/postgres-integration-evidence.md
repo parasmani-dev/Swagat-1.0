@@ -2,7 +2,7 @@
 
 ## Reproduction and environment
 
-Branch: `ayush`. Baseline reviewed: `f2f3866` (persistent PostgreSQL scheduling, diagnostics, cancellation and notification routing), plus the evidence tests and review corrections in this change.
+Branch: `ayush`. Baseline reviewed: `f2f3866` (persistent PostgreSQL scheduling, diagnostics, cancellation and notification routing), followed by evidence commit `70b529e` and integration of `origin/main` at `a70ece0` (approved WhatsApp templates and Meta webhook handler). The recorded results below are from the merged worktree.
 
 Verification date: 2026-12-20. Test database: PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) in a local Docker container on loopback. A clean `npm ci` completed with zero reported vulnerabilities. The machine's installed Node was v24.19.0 (npm 11.17.0), below the repository's declared Node v24.22.3. The full suite was therefore also rerun on the declared version using an isolated npm execution package; the installed Node was not replaced.
 
@@ -19,17 +19,17 @@ Use a disposable PostgreSQL instance with a test role that can create and drop i
 
 | Command | Node | Pass | Fail | Skipped |
 |---|---|---:|---:|---:|
-| `npm test` with `TEST_DATABASE_URL` | 24.19.0 | 35 | 0 | 0 |
-| `npm exec --yes --package=node@24.22.3 -- node --test tests/*.test.mjs` with `TEST_DATABASE_URL` | 24.22.3 | 35 | 0 | 0 |
+| `npm test` with `TEST_DATABASE_URL` | 24.19.0 | 36 | 0 | 0 |
+| `npm exec --yes --package=node@24.22.3 -- node --test tests/*.test.mjs` with `TEST_DATABASE_URL` | 24.22.3 | 36 | 0 | 0 |
 
-Complete captured output is available in [npm test results](postgres-integration-test-results.txt) and [declared Node version results](postgres-integration-node-24.22.3-results.txt). Both commands exited successfully. These runs include the mock tests and the real PostgreSQL integration tests; the PostgreSQL path was not skipped.
+Complete captured output is available in [npm test results](postgres-integration-test-results.txt) and [declared Node version results](postgres-integration-node-24.22.3-results.txt). Both commands exited successfully. The merged suite includes the incoming Meta webhook verification and deduplication test, plus strict recipient handling. These runs include the mock tests and the real PostgreSQL integration tests; the PostgreSQL path was not skipped.
 
 ## Concurrent operation evidence
 
 | Scenario | Verified outcome | Test file |
 |---|---|---|
-| Two independently authenticated patients attempt one free consultation slot from separate API instances | `409 / 201`; exactly one reservation; concurrent retries return one committed appointment ID and event | `tests/postgres-scheduling.test.mjs` |
-| Two patients with existing diagnostic bookings simultaneously move their reviews to the same free slot | `409 / 200`; losing review and both scan appointments stay unchanged; one reschedule event; winner replay matches its original response | `tests/postgres-concurrency.test.mjs` |
+| Two independently authenticated patients attempt one free consultation slot from separate API instances | `201` and `409`, in either order; exactly one reservation; concurrent retries return one committed appointment ID and event | `tests/postgres-scheduling.test.mjs` |
+| Two patients with existing diagnostic bookings simultaneously move their reviews to the same free slot | `200` and `409`, in either order; losing review and both scan appointments stay unchanged; one reschedule event; winner replay matches its original response | `tests/postgres-concurrency.test.mjs` |
 | Concurrent cancellation requests using the same or different keys | Both return `CANCELLED` for the same appointment; exactly one cancellation event and released reservation | `tests/postgres-cancellation.test.mjs` |
 | Cancellation races rescheduling or another patient's booking | Final cancelled record stays cancelled; a competing request either succeeds in the serialized order or receives `409`; only one active booking owns the released slot | `tests/postgres-cancellation.test.mjs` |
 | Review cancellation races a report-delay approval | The diagnostic order lock serializes the two changes; the scan stays unchanged, the review stays cancelled, and only one cancellation event is written | `tests/postgres-cancellation.test.mjs` |

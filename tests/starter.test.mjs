@@ -9,6 +9,7 @@ import { createCallRateLimiter } from '../apps/phone-agent/rate-limit.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
 import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
 import { createMetaWhatsAppSender, verifyMetaWebhookChallenge, verifyMetaWebhookSignature } from '../apps/web/meta-whatsapp.mjs';
+import { createMetaWebhookHandler } from '../apps/web/meta-webhook.mjs';
 import { createNotificationRunner } from '../apps/web/notification-worker.mjs';
 import { makeOpenApi } from '../packages/contracts/index.mjs';
 
@@ -128,13 +129,21 @@ test('patient portal serves the installable shell and shared client surface', as
 test('WhatsApp worker respects opt-in and deduplicates by appointment event', async () => {
   const sender = createMockWhatsAppSender();
   const consent = async patientId => ({ whatsappOptIn: patientId === '100001' });
-  const deliver = createWhatsAppNotificationWorker({ serviceApi: { consent }, sender });
+  const recipient = async patientId => ({ recipient: patientId === '100001' ? '+12025550101' : null });
+  const deliver = createWhatsAppNotificationWorker({ serviceApi: { consent, recipient }, sender });
   const event = { eventId: 'event-1', type: 'appointment.confirmed', patientId: '100001', appointmentId: 'appt-1' };
   assert.equal((await deliver(event)).status, 'DELIVERED');
   assert.equal((await deliver(event)).status, 'DELIVERED');
   assert.equal(sender.sent.size, 1);
   assert.equal((await deliver({ ...event, eventId: 'event-2', patientId: '100002' })).reason, 'NO_WHATSAPP_OPT_IN');
-  assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
+  assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'appointment.cancelled' })).status, 'DELIVERED');
+  assert.equal((await deliver({ ...event, eventId: 'event-4', type: 'report.delayed' })).status, 'DELIVERED');
+  assert.equal((await deliver({ ...event, eventId: 'event-5', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
+  assert.equal(sender.sent.get('event-3').messageId, 'mock-event-3');
+  assert.equal(sender.sent.get('event-4').messageId, 'mock-event-4');
+  const missingRecipient = createWhatsAppNotificationWorker({ serviceApi: { consent: async () => ({ whatsappOptIn: true }), recipient: async () => ({ recipient: null }) }, sender });
+  assert.equal((await missingRecipient({ ...event, eventId: 'missing-recipient' })).reason, 'NO_RECIPIENT');
+  assert.equal(sender.sent.has('missing-recipient'), false);
 });
 
 test('Meta WhatsApp sender builds a template request and returns message ID', async () => {
@@ -158,6 +167,31 @@ test('Meta webhook verification requires the signed raw body and challenge token
   assert.equal(verifyMetaWebhookChallenge({ mode: 'subscribe', token: 'wrong', challenge: 'abc', expectedToken: 'verify' }), null);
 });
 
+test('Meta webhook handler verifies, deduplicates, and acknowledges events', async () => {
+  const { createHmac } = await import('node:crypto');
+  const events = [];
+  const handler = createMetaWebhookHandler({ verifyToken: 'verify', appSecret: 'secret', onEvent: async event => events.push(event) });
+  const challengeResponse = await invokeWebhook(handler, { method: 'GET', url: '/webhook?hub.mode=subscribe&hub.verify_token=verify&hub.challenge=abc' });
+  assert.equal(challengeResponse.status, 200);
+  assert.equal(challengeResponse.body, 'abc');
+  const body = JSON.stringify({ entry: [{ changes: [{ value: { messages: [{ id: 'message-1' }] } }] }] });
+  const signature = 'sha256=' + createHmac('sha256', 'secret').update(body).digest('hex');
+  const first = await invokeWebhook(handler, { method: 'POST', url: '/webhook', body, headers: { 'x-hub-signature-256': signature } });
+  const second = await invokeWebhook(handler, { method: 'POST', url: '/webhook', body, headers: { 'x-hub-signature-256': signature } });
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(events.length, 1);
+});
+
+async function invokeWebhook(handler, { method, url, body = '', headers = {} }) {
+  const request = {
+    method, url, headers,
+    async *[Symbol.asyncIterator]() { if (method === 'POST') yield Buffer.from(body); },
+  };
+  const response = await new Promise(resolve => handler(request, { writeHead(status) { this.status = status; return this; }, end(value = '') { resolve({ status: this.status, body: value }); } }));
+  return response;
+}
+
 test('one appointment event reaches WhatsApp once and is safe to replay', async t => {
   const origin = await start(t, createMockApi());
   const request = api(origin);
@@ -168,6 +202,7 @@ test('one appointment event reaches WhatsApp once and is safe to replay', async 
   const serviceApi = {
     events: () => request('/notifications/events', { token: 'mock-service' }).then(result => result.data),
     consent: (patientId) => request('/notifications/consent/' + patientId, { token: 'mock-service' }).then(result => result.data),
+    recipient: (patientId) => request('/notifications/recipient/' + patientId, { token: 'mock-service' }).then(result => result.data),
     recordDelivery: (eventId, status) => request('/notifications/deliveries', { method: 'POST', token: 'mock-service', body: { eventId, status } }),
   };
   const run = createNotificationRunner({ serviceApi, sender });
