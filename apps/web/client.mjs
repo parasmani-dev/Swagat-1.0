@@ -46,6 +46,7 @@ export function createNotificationApi({ baseUrl = 'http://127.0.0.1:4100/v1', se
   return {
     events: () => request('/notifications/events'),
     consent: (patientId) => request('/notifications/consent/' + encodeURIComponent(patientId)),
+    recipient: (patientId) => request('/notifications/recipient/' + encodeURIComponent(patientId)),
     recordDelivery: (eventId, status) => request('/notifications/deliveries', {
       method: 'POST', body: { eventId, status },
     }),

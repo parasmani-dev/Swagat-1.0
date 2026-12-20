@@ -35,6 +35,7 @@ export const schemas = {
   }),
   DeliveryReceipt: object({ eventId: string, status: choice('SENT', 'DELIVERED', 'FAILED') }),
   Consent: object({ whatsappOptIn: boolean }),
+  NotificationRecipient: object({ recipient: { type: ['string', 'null'] } }),
   Error: object({ code: string, message: string }),
 };
 
@@ -55,6 +56,7 @@ export const operations = [
   ['PATCH', '/escalations/{caseId}', 'updateEscalationStatus', 'Escalation', { input: 'EscalationTransition', auth: 'triage' }],
   ['GET', '/notifications/events', 'listNotificationEvents', 'NotificationEvent', { auth: 'service', array: true, mockOnly: true }],
   ['GET', '/notifications/consent/{patientId}', 'getNotificationConsent', 'Consent', { auth: 'service' }],
+  ['GET', '/notifications/recipient/{patientId}', 'getNotificationRecipient', 'NotificationRecipient', { auth: 'service' }],
   ['POST', '/notifications/deliveries', 'recordNotificationDelivery', 'DeliveryReceipt', { auth: 'service', input: 'DeliveryReceipt' }],
 ];
 

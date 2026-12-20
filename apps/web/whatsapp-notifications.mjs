@@ -9,8 +9,11 @@ export function createWhatsAppNotificationWorker({ serviceApi, sender, clock = (
     if (!event?.eventId || !templates[event.type]) return { status: 'SKIPPED', reason: 'UNSUPPORTED_EVENT' };
     const consent = await serviceApi.consent(event.patientId);
     if (!consent.whatsappOptIn) return { eventId: event.eventId, status: 'SKIPPED', reason: 'NO_WHATSAPP_OPT_IN' };
+    const recipient = serviceApi.recipient ? (await serviceApi.recipient(event.patientId)).recipient : undefined;
+    if (!recipient) return { eventId: event.eventId, status: 'SKIPPED', reason: 'NO_RECIPIENT' };
     const result = await sender.sendTemplate({
       idempotencyKey: event.eventId,
+      recipient,
       patientId: event.patientId,
       template: templates[event.type],
       appointmentId: event.appointmentId,

@@ -166,6 +166,10 @@ export function createMockApi() {
     getNotificationConsent: ({ params }) => ({
       whatsappOptIn: find(patientRecords, params.patientId).whatsappOptIn,
     }),
+    getNotificationRecipient: ({ params }) => {
+      const patient = find(patientRecords, params.patientId);
+      return { recipient: patient.whatsappOptIn ? patient.mobile : null };
+    },
     recordNotificationDelivery({ body }) {
       if (!events.some(event => event.eventId === body.eventId)) reject(404, 'NOT_FOUND', 'Event unavailable.');
       if (receipts.get(body.eventId)?.status === 'DELIVERED') return receipts.get(body.eventId);
