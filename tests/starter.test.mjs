@@ -136,7 +136,11 @@ test('WhatsApp worker respects opt-in and deduplicates by appointment event', as
   assert.equal((await deliver(event)).status, 'DELIVERED');
   assert.equal(sender.sent.size, 1);
   assert.equal((await deliver({ ...event, eventId: 'event-2', patientId: '100002' })).reason, 'NO_WHATSAPP_OPT_IN');
-  assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
+  assert.equal((await deliver({ ...event, eventId: 'event-3', type: 'appointment.cancelled' })).status, 'DELIVERED');
+  assert.equal((await deliver({ ...event, eventId: 'event-4', type: 'report.delayed' })).status, 'DELIVERED');
+  assert.equal((await deliver({ ...event, eventId: 'event-5', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
+  assert.equal(sender.sent.get('event-3').messageId, 'mock-event-3');
+  assert.equal(sender.sent.get('event-4').messageId, 'mock-event-4');
 });
 
 test('Meta WhatsApp sender builds a template request and returns message ID', async () => {

@@ -1,6 +1,8 @@
 const templates = {
   'appointment.confirmed': 'swagat_appointment_confirmed',
   'appointment.rescheduled': 'swagat_appointment_rescheduled',
+  'appointment.cancelled': 'swagat_appointment_cancelled',
+  'report.delayed': 'swagat_report_delayed',
 };
 
 export function createWhatsAppNotificationWorker({ serviceApi, sender, clock = () => new Date().toISOString() }) {
