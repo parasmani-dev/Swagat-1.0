@@ -4,7 +4,7 @@ Phone-first patient access. A patient dials a Twilio number. The phone agent use
 
 ## Run the local starter
 
-Use Node 24.22.3 or later. This starter uses built-in Node modules and runs without an install.
+Use Node 24.22.3 or later. The in-memory starter uses built-in Node modules. Run `npm ci` for PostgreSQL mode.
 
 ```powershell
 npm test
@@ -16,7 +16,7 @@ npm run dev:phone
 - Mock API and contract at `http://127.0.0.1:4100/openapi.json`. Endpoints use the `/v1` prefix.
 - Twilio form webhook fixture at `POST http://127.0.0.1:4101/twilio/inbound`.
 - `docs/openapi.json` is generated from `packages/contracts/index.mjs`. Run `npm run contracts` after editing the shared contract, then run `npm test`.
-- All mock state lives in memory and resets on restart. Dates, phone numbers, tokens and records are synthetic.
+- Without DATABASE_URL, mock state lives in memory and resets on restart. Dates, phone numbers, tokens and records are synthetic.
 
 ### Try a booking in PowerShell
 
@@ -61,3 +61,130 @@ The API and phone fixture bind to loopback. Fixture OTPs and service tokens are 
 - Retained the hospital adapter types in `packages/contracts/hospital-adapter.ts` for the hospital-system integration.
 - For the next backend PR, use the previous `hospital-scheduling.service.ts`, `scheduling-contracts.ts`, `persistence/postgres-scheduling.ts` and reservation migration as a group. Their repository, schema, and policy dependencies come with the port.
 - For inbound voice, evaluate the previous `twilio-media-stream.ts` and `packages/voice-engine` with their tests. Patient calls enter through Twilio, and the web workspace handles self-service and staff work.
+
+### PostgreSQL booking milestone
+
+Install dependencies with `npm ci`. Run PostgreSQL 16 locally, for example:
+
+```powershell
+docker run --name swagat-postgres -e POSTGRES_USER=swagat -e POSTGRES_PASSWORD=swagat_demo -e POSTGRES_DB=swagat -p 127.0.0.1:55432:5432 -d postgres:16
+$env:DATABASE_URL = 'postgresql://swagat:swagat_demo@127.0.0.1:55432/swagat'
+npm run dev
+```
+
+The API applies scheduling, access, and diagnostic migrations at startup. Without `DATABASE_URL`, the original in-memory mock runs. PostgreSQL mode persists patient registrations, bookings, retry results, appointment events and delivery receipts. Verification challenges, hashed session and staff tokens, staff roles, and escalation cases are also persisted. The default OTP provider and seeded staff tokens are synthetic development credentials. Keep this mode private and use demo patients only. The existing `/v1` contract and notification event shape are preserved.
+
+Run the real-database concurrency test against a disposable development database (the test creates and drops its own isolated schema):
+
+```powershell
+$env:TEST_DATABASE_URL = 'postgresql://swagat:swagat_demo@127.0.0.1:55432/swagat'
+npm test
+```
+
+The integration test races separate API servers for one slot, checks safe retries, tests verification and staff authorization across servers, and exercises diagnostic booking, report delays, review-only rescheduling and the synthetic adapter. Without `TEST_DATABASE_URL`, the PostgreSQL test is skipped.
+
+### Shared backend integration
+
+All existing API paths and the appointment event schema remain compatible. A verified patient can change their WhatsApp opt-in state using `PATCH /v1/notifications/consent/{patientId}` with a JSON boolean `whatsappOptIn`. The service reads current consent through the existing GET endpoint and can resolve an opted-in mobile using `GET /v1/notifications/recipient/{patientId}` immediately before sending. The recipient is null when consent is withdrawn. The appointment event itself carries no phone number. The synthetic hospital adapter implements the patient, order, availability, booking, reconciliation, report status and cancellation contract. Ordinary and linked bookings share the PostgreSQL slot ledger, so the same slot cannot be allocated twice. Appointment and event writes commit together. The adapter is internal; external hospital credentials and mapping are future integration work.
+
+The diagnostic endpoints below require PostgreSQL mode. Use the existing verified patient session for patient operations and `mock-service` for synthetic report updates.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/diagnostic-orders` | Patient's own orders and workflow status |
+| GET | `/v1/diagnostic-orders/{orderId}` | Report and linked appointments |
+| GET | `/v1/diagnostic-orders/{orderId}/slots` | Available scan/review slots, or eligible review replacements after booking |
+| POST | `/v1/diagnostic-orders/{orderId}/book` | Reserve and confirm both with patient consent |
+| POST | `/v1/diagnostic-orders/{orderId}/report` | Service updates administrative report status |
+| POST | `/v1/diagnostic-orders/{orderId}/review/reschedule` | Patient-approved review-only slot change |
+
+Example for patient `100001`, using `order-scan-1` and an authenticated patient token. After obtaining availability, the patient confirms both slots based on the supplied synthetic expected report time.
+
+```json
+{"scanSlotId":"scan-1","reviewSlotId":"review-1","expectedReadyAt":"2030-01-15T11:00:00+05:30","confirmedByPatient":true}
+```
+
+The booking call requires an `Idempotency-Key`. The expected time must follow the scan end and precede or equal the review start. The review is confirmed because the patient agrees. A synthetic report delay uses the service token and a body such as
+
+```json
+{"status":"DELAYED","expectedReadyAt":"2030-01-15T14:00:00+05:30","delayReason":"Synthetic delay"}
+```
+
+The response flags `reviewNeedsReschedule` if the review precedes the expected readiness. The original appointments stay reserved while the patient chooses. The response includes a durable `reviewApproval` containing its unique `approvalId` and status `AWAITING_PATIENT`. Obtain explicit agreement and call the review reschedule endpoint with a fresh `Idempotency-Key` and body such as `{"slotId":"review-2","approvalId":"<current approvalId>","confirmedByPatient":true}`. A patient who signs in again or returns by phone can use that same pending request. A changed report estimate invalidates the old approval ID; refresh the order and ask for consent again. The scan and review appointment IDs remain the same, only the review slot changes, and one `appointment.rescheduled` event is committed for that review. When the report is ready, submit `{"status":"READY","actualReadyAt":"2030-01-15T14:45:00+05:30"}` using the service token. The report update never contains clinical findings.
+
+### Twilio verification handoff
+
+The backend owns the challenge lifecycle, per-patient initiation limit, three verification attempts, five-minute challenge expiry, single-use confirmation, and one-hour bearer session expiry. The PostgreSQL API accepts an injected provider implementing these asynchronous methods:
+
+```js
+const verificationProvider = {
+  async start({ mobile, challengeId }) {
+    // Return the provider's opaque verification reference after requesting OTP delivery.
+  },
+  async verify({ mobile, reference, code }) {
+    // Return true only after Twilio confirms this code for this recipient/reference.
+  },
+};
+const server = await createPostgresApi({ verificationProvider, serviceToken, staff });
+```
+
+The teammate connecting Twilio supplies these methods and production staff/service credentials. Use the default fixed-code provider only with synthetic data. A staff record consists of `staffId`, `role`, and `token`; the database stores only a hash of the staff token. Seeded roles are supervisor, triage, reception and admin. Only the supervisor may assign an open case to an enabled triage nurse. Triage can see and change assigned cases only. Emergency priority is persisted separately from any actual telephony transfer, which belongs to the phone integration.
+
+### Report delays after the original call
+
+The report service can update the diagnostic order independently of any open call. The report transaction persists the new estimate, creates or supersedes the pending review approval, and writes a `report.delayed` event. Its payload includes `orderId`, `approvalId` (null if no slot change is needed), the updated readiness time, and the existing review appointment ID. Repeating the same delay does not create a second notification. No clinical findings, phone number, or OTP are included in the event.
+
+Run the independent report notification worker in another terminal while the PostgreSQL API is running:
+
+```powershell
+$env:SWAGAT_NOTIFICATION_MODE = 'mock'
+npm run dev:report-notifications
+```
+
+The worker polls every two seconds. Mock mode records synthetic delivery for WhatsApp and SMS, and creates real database callback cases when no messaging channel is permitted. It does not send any external messages. In deployment, run the worker continuously with `SWAGAT_NOTIFICATION_MODE=meta`, the existing Meta credentials and an approved `swagat_report_delayed` template. The approved message should instruct the patient to sign in to the portal or call Swagat again without including private report information. An SMS integration module can export `createSmsSender()` returning a `sendMessage({ recipient, body, idempotencyKey })` method with a `SENT` or `DELIVERED` result; configure its path through `SWAGAT_SMS_ADAPTER_MODULE`. The Twilio teammate supplies the live provider and sender configuration. Use only synthetic numbers in mock mode.
+
+| API | Purpose |
+|---|---|
+| `GET /v1/diagnostic-orders/{orderId}` | Verified patient sees current pending approval and timing |
+| `GET /v1/diagnostic-orders/{orderId}/slots` | Eligible replacement slots |
+| `POST /v1/diagnostic-orders/{orderId}/review/reschedule` | Explicit patient approval using current approval ID and idempotency key |
+| `GET /v1/notifications/preferences` | Verified patient checks WhatsApp and SMS consent |
+| `PATCH /v1/notifications/preferences` | Verified patient sets both consent booleans |
+| `GET /v1/notifications/report-delays/{eventId}/route` | Service resolves current allowed channel |
+| `POST /v1/notifications/report-delays/{eventId}/claim` | Service obtains a five-minute delivery lease |
+| `POST /v1/notifications/report-delays/{eventId}/callback` | Service queues one staff callback per delay event |
+| `GET /v1/escalations/{caseId}/callback-contact` | Assigned triage nurse retrieves contact details for an active callback |
+
+WhatsApp takes priority when enabled. SMS requires its own explicit consent (off by default). If neither is permitted, the SMS provider is unavailable, or the selected provider fails, a supervisor can assign a callback case through the existing escalation workflow. The callback's `callId` is a synthetic correlation identifier prefixed with `report-delay:`. Staff should verify the patient before discussing private information. The service rechecks consent and whether the original delay still applies immediately before sending. The worker uses a durable delivery lease and existing receipt API to suppress concurrent sends and replays after recorded delivery; an ambiguous provider failure still requires reconciliation or a staff callback. External provider delivery guarantees depend on the provider integration.
+
+After a call ends, the patient can verify again and retrieve their diagnostic order regardless of the original session. The voice or portal client uses the current `approvalId`; it must obtain explicit patient agreement to the chosen slot. The approval, unchanged scan, changed review, and existing `appointment.rescheduled` event are committed together. The existing appointment notification worker consumes that confirmation. If the estimate changes again or the report recovers in time, an obsolete approval cannot be used. No review is automatically moved. The web client includes `diagnosticOrder`, `diagnosticSlots`, `approveReview`, and messaging consent methods for the portal teammate.
+
+### Patient-approved appointment cancellation
+
+For a returning patient, the voice or portal client can fetch `GET /v1/appointments` with the verified bearer token. The response includes the appointment ID, status, slot date/time, and kind (`CONSULTATION`, `SCAN`, or `REVIEW`). It also includes the diagnostic order ID for linked appointments. Present the active appointments to the patient and ask which one they want to cancel. Explicit confirmation is required before calling either cancellation endpoint.
+
+| API | Purpose |
+|---|---|
+| `GET /v1/appointments` | List the verified patient's appointments, including cancellation history |
+| `POST /v1/appointments/{appointmentId}/cancel` | Cancel an ordinary appointment |
+| `POST /v1/diagnostic-orders/{orderId}/cancel` | Cancel the patient's chosen scan, review, or both |
+
+For an ordinary appointment, send `{"confirmedByPatient":true,"expectedSlotId":"slot-1"}` with a new `Idempotency-Key`. The optional `expectedSlotId` is the slot shown to the patient when requesting confirmation; if it changed, the API returns `APPOINTMENT_CHANGED` and the agent should refresh and ask the patient again. A reason is optional (maximum 500 characters). The response preserves the appointment ID and slot history and changes status to `CANCELLED`. The slot is released for another patient in the same database transaction. A repeated attempt returns the existing cancellation result without producing duplicate events.
+
+For a linked order, ask the patient whether they want to cancel the scan, review or both. Use `{"scope":"REVIEW","confirmedByPatient":true,"expectedReviewSlotId":"review-1"}` for a review-only cancellation. `SCAN` and `BOTH` are also supported; use `expectedScanSlotId` and/or `expectedReviewSlotId` for the slots presented when asking. The selected scope is recorded in the idempotency fingerprint.
+
+- **SCAN:** cancel the scan and its unavailable report, preserve the review slot, and create one staff follow-up case (`requiresStaffFollowUp` and `staffFollowUpCaseId`). Only the assigned triage nurse can obtain the follow-up contact.
+- **REVIEW:** cancel the review, preserve the scan and report, close any pending review approval, and suppress outdated review-delay notifications.
+- **BOTH:** cancel both appointments atomically, release both slots, and close pending review approval. If an existing scan-only follow-up is no longer needed, the backend marks it inactive and updates the staff case summary.
+
+Self-service cancellation is allowed before the scheduled start. If an appointment has started, or a diagnostic procedure/report is already in progress or complete, return `APPOINTMENT_STARTED` and offer staff assistance. The API does not partially cancel a two-appointment request if either selected appointment is ineligible. A cancelled appointment cannot be rescheduled; a new ordinary appointment can be booked, while a cancelled diagnostic order requires hospital/staff coordination for any replacement order. A cancellation does not delete booking history. Retry requests return their originally committed result, and `GET /appointments/{appointmentId}` provides the current state.
+
+Every newly cancelled appointment writes one `appointment.cancelled` event to the shared event ledger. The existing WhatsApp notification worker recognizes the `swagat_appointment_cancelled` template and checks consent before sending; the notification teammate supplies the approved live template/provider. The voice agent can announce successful cancellation when the API returns `CANCELLED`, and must handle `409` responses (including stale slot confirmations and started appointments) without claiming success. The `createPatientApi` client exposes `appointments`, `cancelAppointment`, and `cancelDiagnostic` for the integration.
+
+The PostgreSQL cancellation suite covers verified ownership, declined/missing confirmation, invalid request keys, stale slot confirmation, the start-time cutoff, repeat cancellations after fresh API startup, double-booking after release, pending reservation release, cancellation racing rescheduling or approval, all linked cancellation choices, callback access, consent-gated event delivery, and existing booking-history retention.
+
+### Appointment notification replay protection
+
+The shared notification client now also uses `POST /v1/notifications/appointment-events/{eventId}/claim` and `GET /v1/notifications/appointment-events/{eventId}/route`. The backend checks current consent, current appointment status, a later event for the same appointment, recorded delivery, and an active five-minute notification lease. An obsolete booking confirmation or reschedule event is skipped if a cancellation already superseded it. A new worker can safely replay the event feed without resending recorded deliveries. Provider failure is recorded as `FAILED`; the lease prevents immediate concurrent retries and allows a later retry. As with report-delay delivery, externally ambiguous sends depend on provider reconciliation and idempotency. The appointment event itself remains available for audit.
+
+Availability and booking also reject expired slots in both mock and PostgreSQL modes. Existing appointment history remains queryable after the scheduled start.

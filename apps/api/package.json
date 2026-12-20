@@ -1,1 +1,1 @@
-{ "name": "@swagat/api", "private": true, "type": "module" }
+{"name":"@swagat/api","private":true,"type":"module","dependencies":{"pg":"^8.23.1"}}

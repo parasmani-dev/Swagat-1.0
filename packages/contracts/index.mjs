@@ -21,7 +21,10 @@ export const schemas = {
   Slot: object({ slotId: string, doctorId: string, startsAt: timestamp, endsAt: timestamp }),
   Booking: object({ slotId: string, confirmedByPatient: { const: true } }),
   Appointment: object({ appointmentId: string, patientId: id, slotId: string,
-    status: choice('CONFIRMED', 'PENDING') }),
+    status: choice('CONFIRMED', 'PENDING', 'CANCELLED') }),
+  Cancellation: object({ confirmedByPatient: { const: true }, expectedSlotId: string, reason: { ...string, maxLength: 500 } }, ['confirmedByPatient']),
+  DiagnosticCancellation: object({ scope: choice('SCAN', 'REVIEW', 'BOTH'), confirmedByPatient: { const: true }, expectedScanSlotId: string, expectedReviewSlotId: string, reason: { ...string, maxLength: 500 } }, ['scope', 'confirmedByPatient']),
+  AppointmentSummary: object({ appointmentId: string, patientId: id, slotId: string, status: choice('CONFIRMED', 'PENDING', 'CANCELLED'), slot: ref('Slot'), kind: choice('CONSULTATION', 'SCAN', 'REVIEW'), diagnosticOrderId: { type: ['string', 'null'] } }),
   EscalationInput: object({
     summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string,
   }),
@@ -29,12 +32,26 @@ export const schemas = {
   EscalationTransition: object({ status: choice('ACCEPTED', 'RESOLVED') }),
   Escalation: object({ caseId: string, summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'),
     callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] } }),
-  NotificationEvent: object({
-    eventId: string, type: choice('appointment.confirmed', 'appointment.rescheduled'),
+  AppointmentEvent: object({
+    eventId: string, type: choice('appointment.confirmed', 'appointment.rescheduled', 'appointment.cancelled'),
     appointmentId: string, patientId: id, occurredAt: timestamp,
   }),
+  ReportDelayEvent: object({ eventId: string, type: choice('report.delayed'), appointmentId: string, patientId: id, occurredAt: timestamp, orderId: string, approvalId: { type: ['string', 'null'] }, expectedReadyAt: timestamp, reviewNeedsReschedule: boolean }),
+  NotificationEvent: { oneOf: [ref('AppointmentEvent'), ref('ReportDelayEvent')] },
+  ReviewApproval: object({ approvalId: string, status: choice('AWAITING_PATIENT', 'APPROVED', 'SUPERSEDED', 'NO_LONGER_REQUIRED'), originalSlotId: string, readyAt: timestamp, createdAt: timestamp, approvedSlotId: { type: ['string', 'null'] }, approvedAt: { anyOf: [timestamp, { type: 'null' }] } }),
+  ReviewReschedule: object({ slotId: string, confirmedByPatient: { const: true }, approvalId: string }, ['slotId', 'confirmedByPatient']),
+  MessagingConsent: object({ whatsappOptIn: boolean, smsOptIn: boolean }),
+  AppointmentNotificationRoute: object({ channel: choice('WHATSAPP', 'NONE'), recipient: { type: ['string', 'null'] }, reason: { type: ['string', 'null'] } }),
+  ReportDelayRoute: object({ channel: choice('WHATSAPP', 'SMS', 'CALLBACK', 'NONE'), recipient: { type: ['string', 'null'] }, callbackCaseId: { type: ['string', 'null'] }, reason: { type: ['string', 'null'] } }),
+  CallbackCase: object({ caseId: string }),
   DeliveryReceipt: object({ eventId: string, status: choice('SENT', 'DELIVERED', 'FAILED') }),
   Consent: object({ whatsappOptIn: boolean }),
+  NotificationRecipient: object({ recipient: { anyOf: [{ type: 'string', pattern: '^\\+[1-9][0-9]{7,14}$' }, { type: 'null' }] } }),
+  DiagnosticBooking: object({ scanSlotId: string, reviewSlotId: string, expectedReadyAt: timestamp, confirmedByPatient: { const: true } }),
+  ReportUpdate: object({ status: choice('IN_PROGRESS', 'PROCESSING', 'DELAYED', 'READY', 'REQUIRES_STAFF_REVIEW', 'CANCELLED'), expectedReadyAt: timestamp, actualReadyAt: timestamp, delayReason: string }, ['status']),
+  DiagnosticReport: object({ orderExternalId: string, status: choice('ORDERED', 'SCHEDULED', 'IN_PROGRESS', 'PROCESSING', 'DELAYED', 'READY', 'REQUIRES_STAFF_REVIEW', 'CANCELLED'), expectedReadyAt: { anyOf: [timestamp, { type: 'null' }] }, actualReadyAt: { anyOf: [timestamp, { type: 'null' }] }, updatedAt: timestamp, isEstimate: boolean, delayReason: string }, ['orderExternalId', 'status', 'expectedReadyAt', 'actualReadyAt', 'updatedAt', 'isEstimate']),
+  DiagnosticOrder: object({ orderId: string, patientId: id, report: ref('DiagnosticReport'), scan: { anyOf: [ref('Appointment'), { type: 'null' }] }, review: { anyOf: [ref('Appointment'), { type: 'null' }] }, reviewNeedsReschedule: boolean, requiresStaffFollowUp: boolean, staffFollowUpCaseId: { type: ['string', 'null'] }, reviewApproval: { anyOf: [ref('ReviewApproval'), { type: 'null' }] } }),
+  DiagnosticSlot: object({ slotId: string, doctorId: string, serviceId: choice('scan', 'review'), startsAt: timestamp, endsAt: timestamp }),
   Error: object({ code: string, message: string }),
 };
 
@@ -46,15 +63,34 @@ export const operations = [
   ['GET', '/directory/departments', 'listDepartments', 'Department', { array: true }],
   ['GET', '/directory/doctors', 'listDoctors', 'Doctor', { array: true, query: 'departmentId' }],
   ['GET', '/slots', 'listSlots', 'Slot', { array: true, query: 'doctorId' }],
+  ['GET', '/appointments', 'listAppointments', 'AppointmentSummary', { auth: 'patient', array: true }],
   ['POST', '/appointments', 'bookAppointment', 'Appointment', { input: 'Booking', auth: 'patient', key: true, success: 201 }],
   ['GET', '/appointments/{appointmentId}', 'getAppointment', 'Appointment', { auth: 'patient' }],
+  ['POST', '/appointments/{appointmentId}/cancel', 'cancelAppointment', 'Appointment', { input: 'Cancellation', auth: 'patient', key: true }],
   ['POST', '/appointments/{appointmentId}/reschedule', 'rescheduleAppointment', 'Appointment', { input: 'Booking', auth: 'patient', key: true }],
+  ['GET', '/diagnostic-orders', 'listDiagnosticOrders', 'DiagnosticOrder', { auth: 'patient', array: true, postgresOnly: true }],
+  ['GET', '/diagnostic-orders/{orderId}', 'getDiagnosticOrder', 'DiagnosticOrder', { auth: 'patient', postgresOnly: true }],
+  ['GET', '/diagnostic-orders/{orderId}/slots', 'listDiagnosticSlots', 'DiagnosticSlot', { auth: 'patient', array: true, postgresOnly: true }],
+  ['POST', '/diagnostic-orders/{orderId}/book', 'bookDiagnostic', 'DiagnosticOrder', { auth: 'patient', input: 'DiagnosticBooking', key: true, success: 201, postgresOnly: true }],
+  ['POST', '/diagnostic-orders/{orderId}/report', 'updateDiagnosticReport', 'DiagnosticOrder', { auth: 'service', input: 'ReportUpdate', postgresOnly: true }],
+  ['POST', '/diagnostic-orders/{orderId}/cancel', 'cancelDiagnostic', 'DiagnosticOrder', { auth: 'patient', input: 'DiagnosticCancellation', key: true, postgresOnly: true }],
+  ['POST', '/diagnostic-orders/{orderId}/review/reschedule', 'rescheduleDiagnosticReview', 'DiagnosticOrder', { auth: 'patient', input: 'ReviewReschedule', key: true, postgresOnly: true }],
   ['POST', '/escalations', 'createEscalation', 'Escalation', { input: 'EscalationInput', auth: 'service', success: 201 }],
   ['GET', '/escalations', 'listEscalations', 'Escalation', { auth: 'staff', array: true }],
+  ['GET', '/escalations/{caseId}/callback-contact', 'getCallbackContact', 'NotificationRecipient', { auth: 'triage', postgresOnly: true }],
   ['POST', '/escalations/{caseId}/assign', 'assignEscalation', 'Escalation', { input: 'Assignment', auth: 'supervisor' }],
   ['PATCH', '/escalations/{caseId}', 'updateEscalationStatus', 'Escalation', { input: 'EscalationTransition', auth: 'triage' }],
-  ['GET', '/notifications/events', 'listNotificationEvents', 'NotificationEvent', { auth: 'service', array: true, mockOnly: true }],
+  ['GET', '/notifications/events', 'listNotificationEvents', 'NotificationEvent', { auth: 'service', array: true }],
   ['GET', '/notifications/consent/{patientId}', 'getNotificationConsent', 'Consent', { auth: 'service' }],
+  ['GET', '/notifications/recipient/{patientId}', 'getNotificationRecipient', 'NotificationRecipient', { auth: 'service' }],
+  ['PATCH', '/notifications/consent/{patientId}', 'updateNotificationConsent', 'Consent', { auth: 'patient', input: 'Consent' }],
+  ['GET', '/notifications/preferences', 'getMessagingConsent', 'MessagingConsent', { auth: 'patient', postgresOnly: true }],
+  ['PATCH', '/notifications/preferences', 'updateMessagingConsent', 'MessagingConsent', { auth: 'patient', input: 'MessagingConsent', postgresOnly: true }],
+  ['GET', '/notifications/appointment-events/{eventId}/route', 'getAppointmentNotificationRoute', 'AppointmentNotificationRoute', { auth: 'service' }],
+  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service' }],
+  ['GET', '/notifications/report-delays/{eventId}/route', 'getReportDelayRoute', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
+  ['POST', '/notifications/report-delays/{eventId}/claim', 'claimReportDelay', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
+  ['POST', '/notifications/report-delays/{eventId}/callback', 'createReportDelayCallback', 'CallbackCase', { auth: 'service', postgresOnly: true }],
   ['POST', '/notifications/deliveries', 'recordNotificationDelivery', 'DeliveryReceipt', { auth: 'service', input: 'DeliveryReceipt' }],
 ];
 
@@ -73,11 +109,13 @@ export function makeOpenApi() {
       400: 'Invalid input', 401: 'Authentication required', 403: 'Action forbidden',
       404: 'Record unavailable', 409: 'Conflict', 429: 'Too many attempts',
     })) responses[code] = { description, content: json(ref('Error')) };
+    if (options.postgresOnly) responses[503] = { description: 'PostgreSQL required', content: json(ref('Error')) };
     (paths[path] ??= {})[method.toLowerCase()] = {
       operationId, parameters, responses,
       ...(options.auth ? { security: [{ Bearer: [] }], 'x-actor': options.auth } : {}),
       ...(options.input ? { requestBody: { required: true, content: json(ref(options.input)) } } : {}),
       ...(options.mockOnly ? { 'x-mock-only': true } : {}),
+      ...(options.postgresOnly ? { 'x-postgres-only': true } : {}),
     };
   }
   return {
@@ -96,8 +134,13 @@ export function validateInput(name, body) {
     const field = schema.properties[key];
     if (Object.hasOwn(field, 'const') && value !== field.const) return 'Invalid value: ' + key;
     if (field.type === 'string' && (typeof value !== 'string' || !value.trim())) return 'Invalid value: ' + key;
+    if (field.type === 'boolean' && typeof value !== 'boolean') return 'Invalid value: ' + key;
+    if (field.maxLength && typeof value === 'string' && value.length > field.maxLength) return 'Invalid value: ' + key;
     if (field.pattern && !new RegExp(field.pattern).test(value)) return 'Invalid format: ' + key;
     if (field.enum && !field.enum.includes(value)) return 'Invalid value: ' + key;
+    if (field.format === 'date-time' && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.test(value) || !Number.isFinite(Date.parse(value)) || !Number.isFinite(Date.parse(value.slice(0, 10) + 'T00:00:00Z')) || new Date(value.slice(0, 10) + 'T00:00:00Z').toISOString().slice(0, 10) !== value.slice(0, 10))) {
+      return 'Invalid timestamp: ' + key;
+    }
     if (field.format === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) ||
       Number.isNaN(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) {
       return 'Invalid date: ' + key;

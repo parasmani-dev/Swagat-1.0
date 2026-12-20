@@ -37,7 +37,7 @@ async function bodyFrom(request) {
   catch { return reject(400, 'INVALID_JSON', 'Send a JSON object.'); }
 }
 
-export function createMockApi() {
+export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now() } = {}) {
   const { patients, staff, departments, doctors, slots } = structuredClone(fixture);
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
   const appointments = new Map();
@@ -46,14 +46,16 @@ export function createMockApi() {
   const cases = new Map();
   const requests = new Map();
   const receipts = new Map();
+  const notificationClaims = new Map();
   const events = [];
   let nextPatient = 100003;
 
-  function authenticate(request, role) {
+  async function authenticate(request, role) {
     if (!role) return null;
     const match = request.headers.authorization?.match(/^Bearer (.+)$/);
     if (!match) reject(401, 'AUTH_REQUIRED', 'Bearer token required.');
     const token = match[1];
+    if (scheduling?.authenticate) return scheduling.authenticate(token, role);
     const assigned = staff.find(member => member.token === token);
     if (role === 'patient' && sessions.has(token)) return { id: sessions.get(token), role };
     if (role === 'service' && token === 'mock-service') return { id: 'mock-service', role };
@@ -68,8 +70,8 @@ export function createMockApi() {
     return appointment;
   }
   function available(slotId) {
-    return slots.some(slot => slot.slotId === slotId) &&
-      ![...appointments.values()].some(item => item.slotId === slotId);
+    return slots.some(slot => slot.slotId === slotId && Date.parse(slot.startsAt) > clock()) &&
+      ![...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
   }
   function saveAppointment({ request, actor, body, params, operation }) {
     const key = request.headers['idempotency-key'];
@@ -84,7 +86,8 @@ export function createMockApi() {
     }
     const reschedule = operation === 'rescheduleAppointment';
     const existing = reschedule ? ownAppointment(params.appointmentId, actor) : null;
-    if (!available(body.slotId) && existing?.slotId !== body.slotId) {
+    if (existing?.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'A cancelled appointment cannot be rescheduled. Book a new appointment.');
+    if (!slots.some(slot => slot.slotId === body.slotId && Date.parse(slot.startsAt) > clock()) || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
       reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
     }
     const result = {
@@ -100,6 +103,18 @@ export function createMockApi() {
     return result;
   }
 
+  function appointmentNotificationRoute(eventId) {
+    const event = events.find(item => item.eventId === eventId && item.type.startsWith('appointment.'));
+    if (!event) reject(404, 'NOT_FOUND', 'Record unavailable.');
+    const appointment = appointments.get(event.appointmentId);
+    const latest = events.findLast(item => item.appointmentId === event.appointmentId && item.type.startsWith('appointment.'));
+    const patient = patientRecords.get(event.patientId);
+    let reason = null;
+    if (['SENT', 'DELIVERED'].includes(receipts.get(eventId)?.status)) reason = 'ALREADY_HANDLED';
+    else if (latest.eventId !== eventId || !appointment || (event.type === 'appointment.cancelled' ? appointment.status !== 'CANCELLED' : appointment.status !== 'CONFIRMED')) reason = 'STALE';
+    else if (!patient?.whatsappOptIn) reason = 'NO_WHATSAPP_OPT_IN';
+    return { channel: reason ? 'NONE' : 'WHATSAPP', recipient: reason ? null : patient.mobile, reason };
+  }
   const handlers = {
     registerPatient({ body }) {
       if ([...patientRecords.values()].some(patient => patient.mobile === body.mobile &&
@@ -131,6 +146,32 @@ export function createMockApi() {
       !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')),
     listSlots: ({ url }) => slots.filter(slot => available(slot.slotId) &&
       (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))),
+    listAppointments({ actor }) {
+      return [...appointments.values()].filter(item => item.patientId === actor.id).map(item => ({ ...item,
+        slot: slots.find(slot => slot.slotId === item.slotId), kind: 'CONSULTATION', diagnosticOrderId: null }));
+    },
+    cancelAppointment({ request, actor, params, body }) {
+      const key = request.headers['idempotency-key'];
+      if (typeof key !== 'string' || !key.trim() || key.length > 200) reject(400, 'REQUEST_KEY_REQUIRED', 'Supply an Idempotency-Key.');
+      const scope = JSON.stringify([actor.id, 'cancelAppointment', params.appointmentId, key]);
+      const fingerprint = JSON.stringify({ reason: body.reason ?? null, ...(body.expectedSlotId ? { expectedSlotId: body.expectedSlotId } : {}) });
+      const previous = requests.get(scope);
+      if (previous) {
+        if (previous.slotId !== fingerprint) reject(409, 'REQUEST_KEY_REUSED', 'Use a fresh key for different cancellation details.');
+        return previous.result;
+      }
+      const appointment = ownAppointment(params.appointmentId, actor);
+      if (body.expectedSlotId && body.expectedSlotId !== appointment.slotId) reject(409, 'APPOINTMENT_CHANGED', 'Refresh the appointment and confirm cancellation again.');
+      const result = { ...appointment, status: 'CANCELLED' };
+      if (appointment.status !== 'CANCELLED') {
+        const slot = slots.find(item => item.slotId === appointment.slotId);
+        if (!slot || Date.parse(slot.startsAt) <= clock()) reject(409, 'APPOINTMENT_STARTED', 'Contact hospital staff to cancel this appointment.');
+        appointments.set(result.appointmentId, result);
+        events.push({ eventId: randomUUID(), type: 'appointment.cancelled', appointmentId: result.appointmentId, patientId: actor.id, occurredAt: new Date().toISOString() });
+      }
+      requests.set(scope, { slotId: fingerprint, result });
+      return result;
+    },
     bookAppointment: saveAppointment,
     getAppointment: ({ params, actor }) => ownAppointment(params.appointmentId, actor),
     rescheduleAppointment: saveAppointment,
@@ -163,9 +204,27 @@ export function createMockApi() {
       return item;
     },
     listNotificationEvents: () => events,
+    getAppointmentNotificationRoute({ params }) { return appointmentNotificationRoute(params.eventId); },
+    claimAppointmentNotification({ params }) {
+      const route = appointmentNotificationRoute(params.eventId);
+      if (route.channel === 'NONE') return route;
+      if ((notificationClaims.get(params.eventId) ?? 0) > Date.now()) return { channel: 'NONE', recipient: null, reason: 'IN_PROGRESS' };
+      notificationClaims.set(params.eventId, Date.now() + 300000);
+      return route;
+    },
     getNotificationConsent: ({ params }) => ({
       whatsappOptIn: find(patientRecords, params.patientId).whatsappOptIn,
     }),
+    getNotificationRecipient({ params }) {
+      const patient = find(patientRecords, params.patientId);
+      return { recipient: patient.whatsappOptIn ? patient.mobile : null };
+    },
+    updateNotificationConsent({ params, actor, body }) {
+      if (actor.id !== params.patientId) reject(404, 'NOT_FOUND', 'Record unavailable.');
+      const patient = find(patientRecords, actor.id);
+      patient.whatsappOptIn = body.whatsappOptIn;
+      return { whatsappOptIn: patient.whatsappOptIn };
+    },
     recordNotificationDelivery({ body }) {
       if (!events.some(event => event.eventId === body.eventId)) reject(404, 'NOT_FOUND', 'Event unavailable.');
       if (receipts.get(body.eventId)?.status === 'DELIVERED') return receipts.get(body.eventId);
@@ -177,29 +236,61 @@ export function createMockApi() {
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
-      if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode: 'mock', ok: true });
+      if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode, ok: true });
       if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, makeOpenApi());
       for (const { method, operation, options, pattern } of routes) {
         const match = url.pathname.match(pattern);
         if (method !== request.method || !match) continue;
-        const actor = authenticate(request, options.auth);
+        const actor = await authenticate(request, options.auth);
         const body = options.input ? await bodyFrom(request) : undefined;
         const problem = options.input && validateInput(options.input, body);
         if (problem) reject(400, 'INVALID_INPUT', problem);
-        const result = handlers[operation]({ request, actor, body, operation, url, params: match.groups ?? {} });
+        const handler = scheduling?.[operation] ?? handlers[operation];
+        if (!handler) reject(503, 'POSTGRES_REQUIRED', 'This workflow requires PostgreSQL mode.');
+        const result = await handler({ request, actor, body, operation, url, params: match.groups ?? {} });
         return json(response, options.success ?? 200, result);
       }
       return json(response, 404, { code: 'NOT_FOUND', message: 'Route unavailable.' });
     } catch (error) {
-      if (!(error instanceof ApiError)) console.error(error);
-      if (!response.destroyed) json(response, error.status ?? 500, {
-        code: error.code ?? 'INTERNAL_ERROR', message: error.status ? error.message : 'Unexpected server error.',
+      if (!(error instanceof ApiError)) console.error('Unexpected API error', error.code ?? error.name);
+      if (!response.destroyed) json(response, error instanceof ApiError ? error.status : 500, {
+        code: error instanceof ApiError ? error.code : 'INTERNAL_ERROR', message: error instanceof ApiError ? error.message : 'Unexpected server error.',
       });
     }
   });
 }
 
+export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', staff = fixture.staff, clock = () => Date.now() } = {}) {
+  const { createPostgresScheduling } = await import('./persistence/postgres-scheduling.mjs');
+  const { createPostgresAccess, createDemoVerificationProvider } = await import('./persistence/postgres-access.mjs');
+  if (!pool && !connectionString) throw new Error('DATABASE_URL is required');
+  const ownedPool = !pool;
+  if (!pool) {
+    const { Pool } = await import('pg');
+    pool = new Pool({ connectionString });
+  }
+  try {
+    const access = createPostgresAccess(pool, { provider: verificationProvider ?? createDemoVerificationProvider(), serviceToken, reject });
+    const { diagnosticSlots } = await import('./hospital/synthetic-fixtures.mjs');
+    const { createSyntheticHospitalAdapter } = await import('./hospital/synthetic-adapter.mjs');
+    const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
+    const adapter = createSyntheticHospitalAdapter(pool, [...fixture.slots, ...diagnosticSlots], clock);
+    const scheduling = await createPostgresScheduling(pool, fixture.slots, fixture.patients, staff, adapter, reject, clock);
+    const diagnostics = createDiagnosticScheduling(pool, adapter, diagnosticSlots, reject, clock);
+    const { createReportDelayNotifications } = await import('./hospital/report-delay-notifications.mjs');
+    const reportDelays = createReportDelayNotifications(pool, reject);
+    const { createAppointmentNotifications } = await import('./persistence/appointment-notifications.mjs');
+    const appointmentNotifications = createAppointmentNotifications(pool, reject);
+    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications }, mode: 'postgres' });
+    if (ownedPool) server.once('close', () => pool.end());
+    return server;
+  } catch (error) {
+    if (ownedPool) await pool.end();
+    throw error;
+  }
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.MOCK_API_PORT ?? 4100);
-  createMockApi().listen(port, '127.0.0.1', () => console.log('Mock API on http://127.0.0.1:' + port));
+  const server = process.env.DATABASE_URL ? await createPostgresApi() : createMockApi();
+  server.listen(port, '127.0.0.1', () => console.log('Swagat API on http://127.0.0.1:' + port));
 }
