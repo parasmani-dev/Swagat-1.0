@@ -1,0 +1,68 @@
+const queue = document.querySelector('#cases');
+const status = document.querySelector('#queue-status');
+const refresh = document.querySelector('#refresh');
+const isTriage = document.body.dataset.desk === 'triage';
+const queueUrl = isTriage ? '/triage/cases' : '/staff/cases';
+const action = isTriage ? 'accept' : 'assign';
+
+async function loadCases(message = '') {
+  refresh.disabled = true;
+  try {
+    const response = await fetch(queueUrl);
+    if (!response.ok) throw new Error('Queue unavailable.');
+    const cases = await response.json();
+    const cards = cases.slice().reverse().map(item => {
+      const card = document.createElement('article');
+      card.className = 'card';
+      const summary = document.createElement('h2');
+      summary.textContent = item.summary;
+      const details = document.createElement('p');
+      details.textContent = item.status + ' · ' + item.priority + ' · Call ' + item.callId;
+      if (item.assigneeId) details.textContent += ' · Assigned to ' + item.assigneeId;
+      if (item.transferStatus === 'NO_ANSWER') details.textContent += ' · Transfer: No answer';
+      card.append(summary, details);
+      if (item.status === (isTriage ? 'ASSIGNED' : 'OPEN')) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = isTriage ? 'Accept case' : 'Assign to demo triage nurse';
+        button.addEventListener('click', () => changeCase(item.caseId, button));
+        card.append(button);
+      }
+      return card;
+    });
+    queue.replaceChildren(...cards);
+    const count = cases.length === 1 ? '1 case' : cases.length + ' cases';
+    status.textContent = message ? message + ' ' + count : count;
+  } catch {
+    status.textContent = 'Could not refresh cases. Try again.';
+  } finally {
+    refresh.disabled = false;
+  }
+}
+
+async function changeCase(caseId, button) {
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  button.disabled = true;
+  try {
+    const response = await fetch(queueUrl + '/' + encodeURIComponent(caseId) + '/' + action, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    if (!response.ok) {
+      const result = await response.json();
+      await loadCases(result.message ?? 'Could not ' + action + ' the case.');
+      return;
+    }
+    await loadCases(isTriage ? 'Case accepted.' : 'Case assigned.');
+  } catch {
+    status.textContent = 'Could not confirm the update. Refresh the queue.';
+  } finally {
+    refresh.disabled = false;
+    button.disabled = false;
+  }
+}
+
+refresh.addEventListener('click', () => loadCases());
+loadCases();

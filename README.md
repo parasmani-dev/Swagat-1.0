@@ -1,6 +1,6 @@
 # Swagat 1.0
 
-Phone-first patient access. A patient dials a Twilio number. The phone agent uses shared patient, appointment and escalation workflows. The PWA gives patients self-service and the web staff desk gives staff a queue. WhatsApp consumes confirmed appointment events.
+Phone-first patient access. The live phone demo uses an Exotel test number and Pipecat to send help requests to the mock staff queue. A Twilio fixture is also available for local development. The PWA gives patients self-service, and WhatsApp consumes confirmed appointment events.
 
 ## Run the local starter
 
@@ -17,6 +17,95 @@ npm run dev:phone
 - Twilio form webhook fixture at `POST http://127.0.0.1:4101/twilio/inbound`.
 - `docs/openapi.json` is generated from `packages/contracts/index.mjs`. Run `npm run contracts` after editing the shared contract, then run `npm test`.
 - Without DATABASE_URL, mock state lives in memory and resets on restart. Dates, phone numbers, tokens and records are synthetic.
+
+### Hear the Swagat greeting on a test call
+
+1. Run `npm ci` from the repo root. Start an HTTPS tunnel to the phone agent on port `4101` (for example, `ngrok http 4101`).
+2. In the gitignored `.env` file, set `TWILIO_AUTH_TOKEN` to your Twilio account's Auth Token and `TWILIO_VOICE_WEBHOOK_URL` to the tunnel's HTTPS URL followed by `/twilio/inbound`.
+3. Run `node --env-file=.env apps/phone-agent/server.mjs`.
+4. On your voice-capable Twilio test number, set **A call comes in** to **Webhook**, enter that exact URL, select **HTTP POST**, and save. Dial the number to hear “Hello! Welcome to Swagat.”
+
+Twilio reads a fixed greeting for this first test. It hangs up after speaking. The API and web app can stay closed.
+
+### Run the Exotel handset demo
+
+You need Node, Python 3.11 or later, [uv](https://docs.astral.sh/uv/getting-started/installation/), ngrok, and an Exotel test number with the **Voicebot** applet available. Use two phones. One dials the Exotel number and the other is an Exotel-verified user in a group for the demo nurse. Sign in to that user in Exotel and make sure their availability is **ON**.
+
+#### 1. Prepare the demo files on Windows
+
+Download and unpack the [small Indian English Vosk model](https://alphacephei.com/vosk/models) so the model folder is `$env:TEMP\swagat-exotel-demo\vosk-model-small-en-in-0.4`. The files and demo settings below live outside the repo.
+
+From the repo root in **Windows PowerShell** (`powershell.exe`), run:
+
+```powershell
+$demo = Join-Path $env:TEMP 'swagat-exotel-demo'
+New-Item -ItemType Directory -Path $demo -Force | Out-Null
+
+# Keep this file for repeat runs so the dashboard URLs stay valid.
+$settings = Join-Path $demo 'demo.env'
+if (-not (Test-Path -LiteralPath $settings)) {
+    @(
+        "EXOTEL_GREETING_ROUTE_TOKEN=$([guid]::NewGuid().ToString('N'))"
+        "SWAGAT_TRANSFER_OUTCOME_TOKEN=$([guid]::NewGuid().ToString('N'))"
+        'SWAGAT_ENABLE_MOCK_STAFF=1'
+    ) | Set-Content -LiteralPath $settings -Encoding ascii
+}
+
+Add-Type -AssemblyName System.Speech
+$format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
+    8000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,
+    [System.Speech.AudioFormat.AudioChannel]::Mono)
+function Write-DemoGreeting($filename, $text) {
+    $voice = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+    try {
+        $voice.SetOutputToWaveFile((Join-Path $demo $filename), $format)
+        $voice.Speak($text)
+    } finally {
+        $voice.Dispose()
+    }
+}
+Write-DemoGreeting 'greeting.wav' 'Hello! Welcome to Swagat. You can call us for help with appointments, hospital services, or speaking to a member of the team. How can I help you today?'
+Write-DemoGreeting 'rate-limit.wav' 'Please try again later.'
+```
+
+#### 2. Start the demo
+
+Run each command in a separate PowerShell terminal from the repo root. Keep all four running.
+
+```powershell
+# Terminal 1: mock API
+node apps/api/server.mjs
+
+# Terminal 2: supervisor and triage pages
+node --env-file="$env:TEMP\swagat-exotel-demo\demo.env" apps/web/server.mjs
+
+# Terminal 3: Pipecat and Exotel phone agent
+$demo = Join-Path $env:TEMP 'swagat-exotel-demo'
+uv run --env-file (Join-Path $demo 'demo.env') --script apps/phone-agent/exotel_greeting.py (Join-Path $demo 'greeting.wav') --vosk-model (Join-Path $demo 'vosk-model-small-en-in-0.4') --handoff --rate-limit-audio (Join-Path $demo 'rate-limit.wav')
+
+# Terminal 4: public tunnel for the phone agent only
+ngrok http http://127.0.0.1:5002
+```
+
+Keep the mock API and staff pages on localhost. Use the same `demo.env` in terminals 2 and 3 so the web server can read transfer outcomes.
+
+#### 3. Set up the Exotel flow
+
+Open your test number's call flow in **App Bazaar**. Replace `HOST` with the hostname ngrok shows and `TOKEN` with the value of `EXOTEL_GREETING_ROUTE_TOKEN` from `demo.env`. Keep the URLs private.
+
+1. Set **Voicebot** to `wss://HOST/exotel/TOKEN`. Leave call recording unchecked.
+2. Under **Voicebot → Next**, add a **Passthru** with URL `https://HOST/exotel/TOKEN/handoff`. Leave **Make Passthru Async** unchecked. Under **200 OK**, add **Connect** and select the demo nurse's group. Under **anything else**, add **Hangup**.
+3. Inside **Connect → If nobody answers**, select the **Go to** radio button. Add a second **Passthru** there with URL `https://HOST/exotel/TOKEN/transfer-result`. Leave **Make Passthru Async** unchecked and put **Hangup** under both response branches. Save the flow. [Exotel Passthru guide](https://support.exotel.com/support/solutions/articles/48283-working-with-passthru-applet)
+
+#### 4. Test from a handset
+
+1. Dial your Exotel test number from the caller phone. Interrupt the greeting with “Wait, I need help,” pause briefly, and stay on the line.
+2. Refresh the [supervisor queue](http://127.0.0.1:4173/staff). The new **OPEN** case shows the recognized help phrase. Assign it to the demo nurse, then click **Accept case** in the [triage desk](http://127.0.0.1:4173/triage) within 60 seconds of the help request.
+3. **Answer test.** Pick up the nurse phone and confirm both phones can hear each other.
+4. **No-answer test.** Repeat with a fresh call. Let the nurse phone ring out while the caller stays connected. Once the call ends, refresh the supervisor queue. The same case should show **ACCEPTED · Transfer: No answer**.
+5. **Rate-limit test.** Wait a full minute, then dial six times from the same caller phone within 60 seconds. Hang up as soon as each of the first five greetings starts. The sixth call should play “Please try again later” and end.
+
+The demo recognizes a small set of English help phrases and uses mock cases. Restarting the mock API clears its cases. Restarting the phone agent clears its rate-limit history and transfer outcomes.
 
 ### Try a booking in PowerShell
 
@@ -50,12 +139,12 @@ The current Meta test setup uses these parameter-free Utility templates in `en_U
 ## Integration order
 
 1. Review the API and fixture examples as a team. Agree on verified patient sessions, confirmed vs pending bookings, escalation ownership, and notification event IDs.
-2. Connect real inbound Twilio media in a development environment. Implement validated provider requests and the media WebSocket before configuring the number. The current loopback fixture emits TwiML with a deliberately non-routable stream destination.
+2. Run the Exotel handset demo with mock data. The Twilio media path still needs a live WebSocket integration. Its loopback fixture emits TwiML with a deliberately non-routable stream destination.
 3. Connect phone → verify → book. Confirm that the operation succeeds from a handset with the browser closed.
 4. Connect booking event → WhatsApp test recipient → authenticated portal. Deduplicate sends by event ID and check opt-in at send time.
 5. Connect supervisor assignment and triage acceptance. Define the hospital's emergency route and track actual call transfer separately from staff acceptance.
 
-The API and phone fixture bind to loopback. Fixture OTPs and service tokens are development-only. Keep the mock servers private. Database persistence, live voice, real verification, WhatsApp delivery, and the web screens are integration workstreams.
+The API and phone fixture bind to loopback. Fixture OTPs and service tokens are development-only. Keep the mock servers private. Database persistence, patient verification, conversational booking, WhatsApp delivery, and production staff screens are integration workstreams.
 
 ## Reuse from the existing Swagat
 
