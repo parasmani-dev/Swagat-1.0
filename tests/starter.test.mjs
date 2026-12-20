@@ -141,6 +141,9 @@ test('WhatsApp worker respects opt-in and deduplicates by appointment event', as
   assert.equal((await deliver({ ...event, eventId: 'event-5', type: 'unsupported' })).reason, 'UNSUPPORTED_EVENT');
   assert.equal(sender.sent.get('event-3').messageId, 'mock-event-3');
   assert.equal(sender.sent.get('event-4').messageId, 'mock-event-4');
+  const missingRecipient = createWhatsAppNotificationWorker({ serviceApi: { consent: async () => ({ whatsappOptIn: true }), recipient: async () => ({ recipient: null }) }, sender });
+  assert.equal((await missingRecipient({ ...event, eventId: 'missing-recipient' })).reason, 'NO_RECIPIENT');
+  assert.equal(sender.sent.has('missing-recipient'), false);
 });
 
 test('Meta WhatsApp sender builds a template request and returns message ID', async () => {
@@ -205,5 +208,42 @@ test('one appointment event reaches WhatsApp once and is safe to replay', async 
   const run = createNotificationRunner({ serviceApi, sender });
   assert.equal((await run()).filter(result => result.status === 'DELIVERED').length, 1);
   assert.equal((await run()).filter(result => result.status === 'DELIVERED').length, 1);
+  assert.equal(sender.sent.size, 1);
+});
+
+test('mock consultation cancellation is confirmed, idempotent, and does not revive cancelled appointments', async t => {
+  const request = api(await start(t, createMockApi({ clock: () => Date.parse('2030-01-01T00:00:00Z') })));
+  const token = await verify(request, '100001');
+  const other = await verify(request, '100002');
+  const first = await request('/appointments', { method: 'POST', body: booking('slot-1'), token, key: 'book' });
+  const path = '/appointments/' + first.data.appointmentId;
+  assert.equal((await request('/appointments', { token })).data[0].slot.slotId, 'slot-1');
+  const cancellation = { method: 'POST', body: { confirmedByPatient: true, expectedSlotId: 'slot-1' }, token, key: 'cancel' };
+  assert.equal((await request(path + '/cancel', { ...cancellation, token: other })).status, 404);
+  assert.equal((await request(path + '/cancel', { ...cancellation, body: { confirmedByPatient: false } })).status, 400);
+  const cancelled = await request(path + '/cancel', cancellation);
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.data.status, 'CANCELLED');
+  assert.deepEqual(await request(path + '/cancel', cancellation), cancelled);
+  assert.equal((await request(path + '/reschedule', { method: 'POST', body: booking('slot-2'), token, key: 'move' })).data.code, 'APPOINTMENT_CANCELLED');
+  assert.equal((await request('/appointments', { method: 'POST', body: booking('slot-1'), token: other, key: 'new-booking' })).status, 201);
+  assert.equal((await request('/notifications/events', { token: 'mock-service' })).data.filter(event => event.type === 'appointment.cancelled').length, 1);
+});
+
+test('mock notification routing suppresses obsolete confirmations and replays of delivered cancellations', async t => {
+  const origin = await start(t, createMockApi());
+  const request = api(origin);
+  const token = await verify(request, '100001');
+  const bookingResult = await request('/appointments', { method: 'POST', body: booking('slot-1'), token, key: 'notification-book' });
+  await request('/appointments/' + bookingResult.data.appointmentId + '/cancel', { method: 'POST', token, key: 'notification-cancel', body: { confirmedByPatient: true } });
+  const { createNotificationApi } = await import('../apps/web/client.mjs');
+  const serviceApi = createNotificationApi({ baseUrl: origin + '/v1' });
+  const sender = createMockWhatsAppSender();
+  const run = createNotificationRunner({ serviceApi, sender });
+  const result = await run();
+  assert.equal(result[0].reason, 'STALE');
+  assert.equal(result[1].status, 'DELIVERED');
+  const replay = await run();
+  assert.equal(replay[1].reason, 'ALREADY_HANDLED');
   assert.equal(sender.sent.size, 1);
 });

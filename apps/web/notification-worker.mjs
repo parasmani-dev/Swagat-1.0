@@ -1,12 +1,51 @@
 import { createNotificationApi } from './client.mjs';
 import { createWhatsAppNotificationWorker } from './whatsapp-notifications.mjs';
 
-export function createNotificationRunner({ serviceApi, sender, clock } = {}) {
+export function createNotificationRunner({ serviceApi, sender, smsSender, clock } = {}) {
   const deliver = createWhatsAppNotificationWorker({ serviceApi, sender, clock });
+  async function deliverReportDelay(event) {
+    if (!serviceApi.claimReportDelay || !serviceApi.reportDelayCallback) return { status: 'SKIPPED', reason: 'DELAY_ROUTING_UNAVAILABLE' };
+    const route = await serviceApi.claimReportDelay(event.eventId);
+    if (route.channel === 'NONE') return { status: 'SKIPPED', reason: route.reason };
+    // Recheck the current consent and report state immediately before dispatch.
+    const current = await serviceApi.reportDelayRoute(event.eventId);
+    if (current.channel === 'NONE') return { status: 'SKIPPED', reason: current.reason };
+    const channelSender = current.channel === 'WHATSAPP' ? sender : current.channel === 'SMS' ? smsSender : null;
+    if (!channelSender) {
+      const callback = await serviceApi.reportDelayCallback(event.eventId);
+      return { status: 'CALLBACK_QUEUED', caseId: callback.caseId };
+    }
+    try {
+      const message = { idempotencyKey: event.eventId, recipient: current.recipient, patientId: event.patientId, template: 'swagat_report_delayed' };
+      const result = current.channel === 'SMS' ? await channelSender.sendMessage({ ...message, body: 'Swagat: There is an update to your hospital appointment. Sign in to the patient portal or call Swagat to review your options.' }) : await channelSender.sendTemplate(message);
+      if (!['SENT', 'DELIVERED'].includes(result.status)) throw new Error('Notification delivery failed');
+      return { status: result.status, channel: current.channel };
+    } catch {
+      await serviceApi.recordDelivery(event.eventId, 'FAILED');
+      const callback = await serviceApi.reportDelayCallback(event.eventId);
+      return { status: 'CALLBACK_QUEUED', caseId: callback.caseId };
+    }
+  }
+  async function deliverAppointment(event) {
+    if (!serviceApi.claimAppointmentNotification) return deliver(event);
+    if (!['appointment.confirmed', 'appointment.rescheduled', 'appointment.cancelled'].includes(event.type)) return { status: 'SKIPPED', reason: 'UNSUPPORTED_EVENT' };
+    const claim = await serviceApi.claimAppointmentNotification(event.eventId);
+    if (claim.channel === 'NONE') return { status: 'SKIPPED', reason: claim.reason };
+    const current = await serviceApi.appointmentNotificationRoute(event.eventId);
+    if (current.channel === 'NONE') return { status: 'SKIPPED', reason: current.reason };
+    try {
+      const result = await deliver(event);
+      if (result.status === 'FAILED') await serviceApi.recordDelivery(event.eventId, 'FAILED');
+      return result;
+    } catch {
+      await serviceApi.recordDelivery(event.eventId, 'FAILED');
+      return { status: 'FAILED', reason: 'PROVIDER_ERROR' };
+    }
+  }
   return async function runOnce() {
     const results = [];
     for (const event of await serviceApi.events()) {
-      const result = await deliver(event);
+      const result = event.type === 'report.delayed' ? await deliverReportDelay(event) : await deliverAppointment(event);
       if (result.status === 'SENT' || result.status === 'DELIVERED') {
         await serviceApi.recordDelivery(event.eventId, result.status);
       }

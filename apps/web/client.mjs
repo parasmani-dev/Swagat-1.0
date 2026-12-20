@@ -26,6 +26,21 @@ export function createPatientApi({ baseUrl, accessToken, fetcher } = {}) {
     book: (slotId, requestKey) => request('/appointments', {
       method: 'POST', body: { slotId, confirmedByPatient: true }, requestKey,
     }),
+    diagnosticOrders: () => request('/diagnostic-orders'),
+    diagnosticOrder: (orderId) => request('/diagnostic-orders/' + encodeURIComponent(orderId)),
+    diagnosticSlots: (orderId) => request('/diagnostic-orders/' + encodeURIComponent(orderId) + '/slots'),
+    cancelDiagnostic: (orderId, scope, reason, requestKey, expectedSlots = {}) => request('/diagnostic-orders/' + encodeURIComponent(orderId) + '/cancel', {
+      method: 'POST', body: { scope, confirmedByPatient: true, ...(reason ? { reason } : {}), ...(expectedSlots.scan ? { expectedScanSlotId: expectedSlots.scan } : {}), ...(expectedSlots.review ? { expectedReviewSlotId: expectedSlots.review } : {}) }, requestKey,
+    }),
+    approveReview: (orderId, approvalId, slotId, requestKey) => request('/diagnostic-orders/' + encodeURIComponent(orderId) + '/review/reschedule', {
+      method: 'POST', body: { slotId, approvalId, confirmedByPatient: true }, requestKey,
+    }),
+    messagingConsent: () => request('/notifications/preferences'),
+    updateMessagingConsent: (body) => request('/notifications/preferences', { method: 'PATCH', body }),
+    appointments: () => request('/appointments'),
+    cancelAppointment: (appointmentId, reason, requestKey, expectedSlotId) => request('/appointments/' + encodeURIComponent(appointmentId) + '/cancel', {
+      method: 'POST', body: { confirmedByPatient: true, ...(reason ? { reason } : {}), ...(expectedSlotId ? { expectedSlotId } : {}) }, requestKey,
+    }),
     appointment: (appointmentId) => request('/appointments/' + encodeURIComponent(appointmentId)),
     reschedule: (appointmentId, slotId, requestKey) => request('/appointments/' + encodeURIComponent(appointmentId) + '/reschedule', {
       method: 'POST', body: { slotId, confirmedByPatient: true }, requestKey,
@@ -47,6 +62,11 @@ export function createNotificationApi({ baseUrl = 'http://127.0.0.1:4100/v1', se
     events: () => request('/notifications/events'),
     consent: (patientId) => request('/notifications/consent/' + encodeURIComponent(patientId)),
     recipient: (patientId) => request('/notifications/recipient/' + encodeURIComponent(patientId)),
+    appointmentNotificationRoute: (eventId) => request('/notifications/appointment-events/' + encodeURIComponent(eventId) + '/route'),
+    claimAppointmentNotification: (eventId) => request('/notifications/appointment-events/' + encodeURIComponent(eventId) + '/claim', { method: 'POST' }),
+    reportDelayRoute: (eventId) => request('/notifications/report-delays/' + encodeURIComponent(eventId) + '/route'),
+    claimReportDelay: (eventId) => request('/notifications/report-delays/' + encodeURIComponent(eventId) + '/claim', { method: 'POST' }),
+    reportDelayCallback: (eventId) => request('/notifications/report-delays/' + encodeURIComponent(eventId) + '/callback', { method: 'POST' }),
     recordDelivery: (eventId, status) => request('/notifications/deliveries', {
       method: 'POST', body: { eventId, status },
     }),
