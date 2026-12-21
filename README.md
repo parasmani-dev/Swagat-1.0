@@ -1,5 +1,12 @@
 # Swagat 1.0
 
+## Project documents
+
+- [PRD](docs/PRD.md) — product scope, journeys, and safety requirements
+- [TDD](docs/TDD.md) — contracts, components, security, reliability, and test gates
+- [Architecture](docs/ARCHITECTURE.md) — system boundaries and integrations
+- [Project status](docs/PROJECT-STATUS.md) — completed work, ownership, and next steps
+
 Phone-first patient access. The live phone demo uses an Exotel test number and Pipecat to send help requests to the mock staff queue. A Twilio fixture is also available for local development. The PWA gives patients self-service, and WhatsApp consumes confirmed appointment events.
 
 ## Run the local starter
