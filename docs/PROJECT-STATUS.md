@@ -5,7 +5,7 @@
 | Workstream | Implemented | Remaining |
 |---|---|---|
 | Patient portal | Installable PWA shell, verification, booking and rescheduling flows | Production OTP/identity, hospital availability, UX/accessibility review |
-| Scheduling/API | PostgreSQL migrations, transactional booking/rescheduling/cancellation, diagnostics, report delay, OpenAPI and tests | Live HIS/EHR adapter, deployed database and operations |
+| Scheduling/API | PostgreSQL migrations, transactional booking/rescheduling/cancellation, diagnostics, report delay, OpenAPI and tests | Seeded demo hospital adapter with limited doctors/nurses; later live HIS/EHR adapter, deployed database and operations |
 | Phone agent | Twilio fixture; Exotel/Pipecat demo; interruption handling; five-call/minute limit; escalation, nurse handoff and no-answer state | Guarded open conversation, real verification/booking, transcripts, production telephony and monitoring |
 | Staff operations | Supervisor/triage demo queues, assignment and acceptance | Production authentication, backend RBAC and audit enforcement |
 | WhatsApp | Meta sender, templates, opt-in, idempotent worker, signed webhook and deduplication | Template approval, HTTPS webhook, secrets and opted-in recipient test |
