@@ -4,9 +4,11 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createMockApi } from '../apps/api/server.mjs';
-import { createPhoneStub } from '../apps/phone-agent/server.mjs';
+import twilio from 'twilio';
+import { createPhoneGreeting, createPhoneStub } from '../apps/phone-agent/server.mjs';
 import { createCallRateLimiter } from '../apps/phone-agent/rate-limit.mjs';
 import { createWebServer } from '../apps/web/server.mjs';
+import { createApiClient } from '../apps/web/client.mjs';
 import { createMockWhatsAppSender, createWhatsAppNotificationWorker } from '../apps/web/whatsapp-notifications.mjs';
 import { createMetaWhatsAppSender, verifyMetaWebhookChallenge, verifyMetaWebhookSignature } from '../apps/web/meta-whatsapp.mjs';
 import { createMetaWebhookHandler } from '../apps/web/meta-webhook.mjs';
@@ -43,6 +45,66 @@ async function verify(request, patientId) {
   return session.data.accessToken;
 }
 const booking = slotId => ({ slotId, confirmedByPatient: true });
+
+test('Twilio greeting rejects missing and invalid signatures and unsupported content types', async t => {
+  const authToken = 'synthetic-test-token';
+  const webhookUrl = 'https://example.test/twilio/inbound';
+  const origin = await start(t, await createPhoneGreeting({ authToken, webhookUrl }));
+  const fields = { CallSid: 'CA-test', From: '+12025550101' };
+  const signature = twilio.getExpectedTwilioSignature(authToken, webhookUrl, fields);
+  const post = (headers, body = new URLSearchParams(fields)) =>
+    fetch(origin + '/twilio/inbound', { method: 'POST', headers, body });
+  assert.equal((await post({})).status, 403);
+  assert.equal((await post({ 'x-twilio-signature': 'invalid' })).status, 403);
+  assert.equal((await post({ 'x-twilio-signature': signature }, new URLSearchParams({
+    ...fields, From: '+12025550102',
+  }))).status, 403);
+  assert.equal((await post({
+    'x-twilio-signature': signature, 'content-type': 'application/json',
+  }, JSON.stringify(fields))).status, 415);
+  const response = await post({ 'x-twilio-signature': signature });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /Hello! Welcome to Swagat\./);
+});
+
+test('demo staff routes require opt-in and reflect assignment, acceptance and no answer separately', async t => {
+  const disabled = await start(t, createWebServer());
+  for (const path of ['/staff', '/staff/cases', '/supervisor.html', '/triage', '/triage/cases', '/triage.html']) {
+    assert.equal((await fetch(disabled + path)).status, 404, path);
+  }
+  const backend = await start(t, createMockApi());
+  const service = api(backend);
+  const create = callId => service('/escalations', {
+    method: 'POST', token: 'mock-service', body: { callId, priority: 'ROUTINE', summary: 'Caller asked for help' },
+  });
+  const { data: caseItem } = await create('call-demo');
+  await create('other-call');
+  const web = await start(t, createWebServer({
+    supervisorApi: createApiClient({ baseUrl: backend + '/v1', token: 'mock-supervisor' }),
+    triageApi: createApiClient({ baseUrl: backend + '/v1', token: 'mock-triage' }),
+    listUnansweredTransfers: async () => ['call-demo'],
+  }));
+  const list = path => fetch(web + path).then(response => response.json());
+  const change = (path, headers = { 'content-type': 'application/json' }) =>
+    fetch(web + path, { method: 'POST', headers, body: '{}' });
+  for (const path of ['/staff', '/triage']) {
+    assert.match(await (await fetch(web + path)).text(), /Local demo only/);
+  }
+  const assign = '/staff/cases/' + caseItem.caseId + '/assign';
+  const accept = '/triage/cases/' + caseItem.caseId + '/accept';
+  assert.deepEqual(await list('/triage/cases'), []);
+  assert.equal((await change(accept)).status, 404);
+  assert.equal((await change(assign, { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await (await change(assign)).json()).status, 'ASSIGNED');
+  assert.deepEqual((await list('/triage/cases')).map(item => item.caseId), [caseItem.caseId]);
+  assert.equal((await change(assign)).status, 409);
+  assert.equal((await (await change(accept)).json()).status, 'ACCEPTED');
+  assert.equal((await change(accept)).status, 409);
+  const cases = await list('/staff/cases');
+  assert.equal(cases[0].status, 'ACCEPTED');
+  assert.equal(cases[0].transferStatus, 'NO_ANSWER');
+  assert.equal(cases[1].transferStatus, undefined);
+});
 
 test('committed OpenAPI matches the shared contract', async () => {
   const raw = await readFile(new URL('../docs/openapi.json', import.meta.url), 'utf8');
