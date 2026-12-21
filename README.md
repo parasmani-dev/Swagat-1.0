@@ -29,6 +29,8 @@ Twilio reads a fixed greeting for this first test. It hangs up after speaking. T
 
 ### Run the Exotel handset demo
 
+**Local demo only.** Exotel help requests create synthetic cases in the mock API using `mock-service`. The supervisor and triage pages use `mock-supervisor` and `mock-triage` on the server. Use test callers and synthetic data. Before any non-local deployment, connect both desks to Swagat’s existing staff authentication and role authorization flow. Expose only the phone-agent port through the tunnel.
+
 You need Node, Python 3.11 or later, [uv](https://docs.astral.sh/uv/getting-started/installation/), ngrok, and an Exotel test number with the **Voicebot** applet available. Use two phones. One dials the Exotel number and the other is an Exotel-verified user in a group for the demo nurse. Sign in to that user in Exotel and make sure their availability is **ON**.
 
 #### 1. Prepare the demo files on Windows
@@ -106,6 +108,10 @@ Open your test number's call flow in **App Bazaar**. Replace `HOST` with the hos
 5. **Rate-limit test.** Wait a full minute, then dial six times from the same caller phone within 60 seconds. Hang up as soon as each of the first five greetings starts. The sixth call should play “Please try again later” and end.
 
 The demo recognizes a small set of English help phrases and uses mock cases. Restarting the mock API clears its cases. Restarting the phone agent clears its rate-limit history and transfer outcomes.
+
+#### Runtime smoke test
+
+From the repo root, run `uv run --script tests/exotel_smoke.py` and `npm test`. The Python smoke test runs the FastAPI WebSocket and Pipecat pipeline with generated PCM audio, scripted Vosk recognition results, and simulated Exotel callbacks. It needs no provider account or API credentials. For a live check with the actual Vosk model and the generated greeting and fallback WAVs, follow the handset test above. On ring-out, the Exotel Passthru sends the call ID and `DialCallStatus=no-answer`. The supervisor queue should show the outcome only on that call's accepted case.
 
 ### Try a booking in PowerShell
 

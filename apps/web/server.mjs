@@ -52,6 +52,8 @@ export function createWebServer({ supervisorApi, triageApi, listUnansweredTransf
     const requested = (pathname === '/' || (deskApi && pathname === '/' + desk)) ? pages[pathname] : pathname;
     const path = join(root, requested);
     try {
+      if ((!supervisorApi && path === join(root, 'supervisor.html')) ||
+          (!triageApi && path === join(root, 'triage.html'))) throw new Error('not found');
       if (!path.startsWith(root) || !statSync(path).isFile()) throw new Error('not found');
       response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' });
       createReadStream(path).pipe(response);
