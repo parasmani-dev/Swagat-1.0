@@ -37,7 +37,7 @@ export function createWebServer({ supervisorApi, triageApi, listUnansweredTransf
       try {
         const casePath = '/escalations/' + change[1];
         const item = action === 'assign'
-          ? await deskApi(casePath + '/assign', { method: 'POST', body: { assigneeId: 'triage-demo' } })
+          ? await deskApi(casePath + '/assign', { method: 'POST', body: { assigneeId: 'NUR001' } })
           : await deskApi(casePath, { method: 'PATCH', body: { status: 'ACCEPTED' } });
         response.writeHead(200, jsonHeaders).end(JSON.stringify(item));
       } catch (error) {

@@ -46,6 +46,24 @@ async function verify(request, patientId) {
 }
 const booking = slotId => ({ slotId, confirmedByPatient: true });
 
+test('blocked, unavailable and seeded booked slots cannot be offered or booked', async t => {
+  const request = api(await start(t, createMockApi({ clock: () => Date.parse('2030-01-15T10:15:00+05:30') })));
+  const token = await verify(request, '100001');
+  const excluded = [
+    'slot-extra-DR004-20300116-0-0',
+    'slot-extra-DR005-20300117-1-0',
+    'slot-DR002-2',
+    'slot-1',
+  ];
+  const slots = (await request('/slots')).data;
+  for (const slotId of excluded) {
+    assert.ok(!slots.some(slot => slot.slotId === slotId));
+    const result = await request('/appointments', { method: 'POST', token, key: slotId, body: booking(slotId) });
+    assert.equal(result.status, 409);
+  }
+  assert.ok(slots.some(slot => slot.startsAt.startsWith('2030-01-16')));
+});
+
 test('Twilio greeting rejects missing and invalid signatures and unsupported content types', async t => {
   const authToken = 'synthetic-test-token';
   const webhookUrl = 'https://example.test/twilio/inbound';
@@ -127,7 +145,7 @@ test('verified patient can book and reschedule; retries emit one event per chang
   const rescheduled = await request(path + '/reschedule', { ...input, body: booking('slot-2') });
   assert.equal(rescheduled.status, 200);
   assert.equal(rescheduled.data.slotId, 'slot-2');
-  assert.deepEqual((await request('/slots')).data.map(slot => slot.slotId), ['slot-1']);
+  assert.deepEqual((await request('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).map(slot => slot.slotId), ['slot-1']);
   const events = (await request('/notifications/events', { token: 'mock-service' })).data;
   assert.deepEqual(events.map(event => event.type), ['appointment.confirmed', 'appointment.rescheduled']);
   assert.equal((await request('/notifications/consent/100001', { token: 'mock-service' })).data.whatsappOptIn, true);
@@ -153,7 +171,7 @@ test('supervisor assigns the sensitive case and the assigned nurse can accept it
   } });
   assert.equal(created.status, 201);
   const path = '/escalations/' + created.data.caseId;
-  const assign = { method: 'POST', body: { assigneeId: 'triage-demo' } };
+  const assign = { method: 'POST', body: { assigneeId: 'NUR001' } };
   assert.equal((await request(path + '/assign', { ...assign, token: 'mock-reception' })).status, 403);
   assert.equal((await request(path + '/assign', { ...assign, token: 'mock-supervisor' })).data.status, 'ASSIGNED');
   assert.equal((await request(path, { method: 'PATCH', token: 'mock-triage',

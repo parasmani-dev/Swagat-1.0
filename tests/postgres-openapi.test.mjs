@@ -111,7 +111,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   const two = await verify('100002');
   await invoke('listDepartments');
   await invoke('listDoctors', { query: { departmentId: 'general' } });
-  await invoke('listSlots', { query: { doctorId: 'doctor-demo' } });
+  await invoke('listSlots', { query: { doctorId: 'DR001' } });
   const booked = await invoke('bookAppointment', { token: one, key: 'contract-book', body: { slotId: 'slot-1', confirmedByPatient: true } });
   const appointmentParams = { appointmentId: booked.appointmentId };
   await invoke('listAppointments', { token: one });
@@ -143,7 +143,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   await invoke('createEscalation', { token: service, body: { summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call' } });
   await invoke('listEscalations', { token: supervisor });
   const caseParams = { caseId: callback.caseId };
-  await invoke('assignEscalation', { token: supervisor, params: caseParams, body: { assigneeId: 'triage-demo' } });
+  await invoke('assignEscalation', { token: supervisor, params: caseParams, body: { assigneeId: 'NUR001' } });
   await invoke('getCallbackContact', { token: triage, params: caseParams });
   await invoke('updateEscalationStatus', { token: triage, params: caseParams, body: { status: 'ACCEPTED' } });
   await invoke('updateEscalationStatus', { token: triage, params: caseParams, body: { status: 'RESOLVED' } });

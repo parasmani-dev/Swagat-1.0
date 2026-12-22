@@ -26,8 +26,8 @@ export const schemas = {
   DiagnosticCancellation: object({ scope: choice('SCAN', 'REVIEW', 'BOTH'), confirmedByPatient: { const: true }, expectedScanSlotId: string, expectedReviewSlotId: string, reason: { ...string, maxLength: 500 } }, ['scope', 'confirmedByPatient']),
   AppointmentSummary: object({ appointmentId: string, patientId: id, slotId: string, status: choice('CONFIRMED', 'PENDING', 'CANCELLED'), slot: ref('Slot'), kind: choice('CONSULTATION', 'SCAN', 'REVIEW'), diagnosticOrderId: { type: ['string', 'null'] } }),
   EscalationInput: object({
-    summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string,
-  }),
+    summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string, departmentId: string,
+  }, ['summary', 'priority', 'callId']),
   Assignment: object({ assigneeId: string }),
   EscalationTransition: object({ status: choice('ACCEPTED', 'RESOLVED') }),
   Escalation: object({ caseId: string, summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'),

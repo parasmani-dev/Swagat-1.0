@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { slotEligibility } from './slot-eligibility.mjs';
 import { emitAppointmentEvent, transaction } from './synthetic-adapter.mjs';
 import { currentReviewApproval, reconcileReviewApproval } from './report-delay-notifications.mjs';
 
@@ -72,7 +73,7 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
         const report = await adapter.getReportStatus(order.externalId, db);
         if (['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status)) return [];
         const booking = await linked(db, order.externalId);
-        const available = slots.filter(slot => Date.parse(slot.startsAt) > clock() && !occupied.has(slot.slotId));
+        const available = slots.filter(slot => slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId));
         if (booking && (booking.scan.status === 'CANCELLED' || booking.review.status === 'CANCELLED')) return [];
         if (!booking) return available.filter(slot => [order.serviceExternalId, order.relatedReviewServiceExternalId].includes(slot.serviceId));
         const readyAt = report.actualReadyAt ?? report.expectedReadyAt;
@@ -192,7 +193,7 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
             const report = await adapter.getReportStatus(order.externalId, db);
             if (['CANCELLED','REQUIRES_STAFF_REVIEW'].includes(report.status)) reject(409, 'REPORT_STATE_CONFLICT', 'Contact hospital staff before rescheduling.');
             const review = slotOf(body.slotId, order.relatedReviewServiceExternalId);
-            if (Date.parse(review.startsAt) <= clock()) reject(409, 'SLOT_UNAVAILABLE', 'Choose a future review slot.');
+            if (slotEligibility(review, clock()) !== 'available') reject(409, 'SLOT_UNAVAILABLE', 'Choose a future review slot.');
             const readyAt = report.actualReadyAt ?? report.expectedReadyAt;
             const approval = await currentReviewApproval(db, order.externalId);
             if (body.approvalId && (approval?.status !== 'AWAITING_PATIENT' || body.approvalId !== approval.approvalId)) reject(409, 'APPROVAL_CHANGED', 'Refresh the diagnostic order and confirm the current request.');

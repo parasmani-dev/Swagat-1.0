@@ -135,6 +135,14 @@ Invoke-RestMethod "$swagatApi/notifications/events" -Headers @{ Authorization = 
 
 Patient `100001` has WhatsApp opt-in and `100002` has opted out. Use `mock-service` for agent escalation and notification calls, `mock-supervisor` to assign, and `mock-triage` to accept an assigned case. Fixture details are in `fixtures/hospital.json`.
 
+### Synthetic hospital dataset
+
+`fixtures/hospital.json` contains four departments, 20 fictional doctors with designations, two active triage nurses with department assignments, and 10 fictional registered patients. Patient records include a department and a synthetic history reference. Each doctor has deterministic 30-minute slots within January 14–25, 2030, in UTC+05:30. These are fixed test dates.
+
+Phone numbers use the North American reserved 555-0100–0199 fictional range. Staff tokens are local test tokens only. Names and records were created for this dataset without using hospital records. PostgreSQL persists patient history and department references alongside patient records. Existing database records are preserved on startup, so use a fresh test database to inspect the new seed data.
+
+The dataset also includes linked encounters, patient histories, service definitions, clinician coverage, diagnostic orders and sample scheduling and triage scenarios. See the [dataset guide](docs/synthetic-hospital-dataset.md) for field meanings and runtime limitations.
+
 ### WhatsApp Phase 2
 
 `apps/web/meta-whatsapp.mjs` is the provider adapter. It sends approved template messages to Meta's Graph API, validates the recipient format, passes the event ID as the idempotency key, and verifies Meta's `X-Hub-Signature-256` webhook signature. `apps/web/notification-worker.mjs` consumes appointment events, checks WhatsApp opt-in, sends the template, and records the delivery result. Keep Meta credentials in environment variables and use `createMockWhatsAppSender` for local tests.

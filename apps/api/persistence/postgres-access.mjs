@@ -1,3 +1,4 @@
+import { hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 export const hashToken = token => createHash('sha256').update(token).digest('hex');
@@ -88,8 +89,9 @@ export function createPostgresAccess(pool, { provider, serviceToken, reject }) {
       return session;
     },
     async createEscalation({ body }) {
-      const { rows } = await pool.query(`INSERT INTO swagat_escalations VALUES ($1,$2,$3,$4,'OPEN',NULL) RETURNING ${fields}`,
-        [randomUUID(), body.summary, body.priority, body.callId]);
+      if (body.departmentId && !hospitalFixture.departments.some(d => d.departmentId === body.departmentId)) reject(400, 'INVALID_DEPARTMENT', 'Choose a hospital department.');
+      const { rows } = await pool.query(`INSERT INTO swagat_escalations (case_id, summary, priority, call_id, status, assignee_id, department_id) VALUES ($1,$2,$3,$4,'OPEN',NULL,$5) RETURNING ${fields}`,
+        [randomUUID(), body.summary, body.priority, body.callId, body.departmentId ?? null]);
       return rows[0];
     },
     async listEscalations({ actor }) {
@@ -99,7 +101,7 @@ export function createPostgresAccess(pool, { provider, serviceToken, reject }) {
     },
     async assignEscalation({ params, body }) {
       const { rows } = await pool.query(`UPDATE swagat_escalations SET assignee_id = $2, status = 'ASSIGNED'
-        WHERE case_id = $1 AND status = 'OPEN' AND EXISTS (SELECT 1 FROM swagat_staff WHERE staff_id = $2 AND role = 'triage' AND enabled)
+        WHERE case_id = $1 AND status = 'OPEN' AND EXISTS (SELECT 1 FROM swagat_staff WHERE staff_id = $2 AND role = 'triage' AND enabled AND (swagat_escalations.department_id IS NULL OR swagat_escalations.department_id = ANY(coverage_departments)))
         RETURNING ${fields}`, [params.caseId, body.assigneeId]);
       if (rows.length) return rows[0];
       const { rowCount } = await pool.query('SELECT 1 FROM swagat_escalations WHERE case_id = $1', [params.caseId]);

@@ -19,3 +19,7 @@ Voice and web clients never write hospital records directly. They call the API c
 Local uses fixtures and mock providers. Staging should use managed PostgreSQL, a test telephony number, Meta test recipients, HTTPS webhooks, and synthetic data. Production requires managed secrets, observability, backup/restore, staff authentication, and approved hospital integrations.
 
 Reception handles registration/basic appointment requests; triage handles assigned work; supervisors see chats, escalations, and reports and assign cases; admins manage configuration and access. Sensitive permissions are enforced by backend policy and audited.
+
+## Synthetic HIS source
+
+The local demo reads the synthetic hospital directory and working schedules from the fixture, with PostgreSQL maintaining the reservation ledger, patient histories and nurse coverage. The source is replaceable by a future HIS/FHIR connector.
