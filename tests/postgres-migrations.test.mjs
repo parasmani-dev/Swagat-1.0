@@ -39,7 +39,7 @@ test('migrations 001–006 initialize a completely empty PostgreSQL database and
   assert.equal(booked.status, 201);
   const restarted = await start();
   assert.deepEqual((await restarted.request('/appointments/' + booked.data.appointmentId, { token: patient })).data, booked.data);
-  assert.deepEqual((await restarted.request('/slots')).data.map(slot => slot.slotId), ['slot-2']);
+  assert.deepEqual((await restarted.request('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).map(slot => slot.slotId), ['slot-2']);
   assert.equal((await restarted.request('/notifications/events', { token: 'mock-service' })).data.length, 1);
   await assertCurrentSchema(db);
   t.diagnostic('Fresh database: empty before startup; all six migrations applied; appointment and notification retained on rerun.');
@@ -57,7 +57,7 @@ test('upgrading populated pre-delay/pre-cancellation PostgreSQL database preserv
   const scan = { appointmentId: 'legacy-scan', patientId: '100001', slotId: 'scan-1', status: 'CONFIRMED' };
   const review = { appointmentId: 'legacy-review', patientId: '100001', slotId: 'review-1', status: 'CONFIRMED' };
   for (const item of [appointment, pending, scan, review]) await db.query('INSERT INTO swagat_appointments VALUES ($1,$2,$3,$4)', [item.appointmentId,item.patientId,item.slotId,item.status]);
-  const order = { externalId: 'order-scan-1', patientExternalId: '100001', serviceExternalId: 'scan', relatedReviewServiceExternalId: 'review', orderingDoctorExternalId: 'doctor-demo', status: 'active', issuedAt: '2030-01-01T00:00:00Z' };
+  const order = { externalId: 'order-scan-1', patientExternalId: '100001', serviceExternalId: 'scan', relatedReviewServiceExternalId: 'review', orderingDoctorExternalId: 'DR001', status: 'active', issuedAt: '2030-01-01T00:00:00Z' };
   const report = { orderExternalId: order.externalId, status: 'DELAYED', expectedReadyAt: '2030-01-15T08:30:00.000Z', actualReadyAt: null, updatedAt: '2030-01-15T07:00:00Z', isEstimate: true };
   await db.query('INSERT INTO swagat_diagnostic_orders VALUES ($1,$2,$3)', [order.externalId, order.patientExternalId, order]);
   await db.query('INSERT INTO swagat_reports VALUES ($1,$2)', [order.externalId, report]);
@@ -72,7 +72,7 @@ test('upgrading populated pre-delay/pre-cancellation PostgreSQL database preserv
   const { request } = await start();
   await assertCurrentSchema(db);
   const after = await db.query('SELECT * FROM swagat_appointments ORDER BY appointment_id');
-  assert.deepEqual(after.rows, before.rows);
+  assert.deepEqual(after.rows.filter(row => row.appointment_id !== 'APT-EX-001'), before.rows);
   const token = await verify(request, '100001');
   const other = await verify(request, '100002');
   assert.deepEqual((await request('/appointments/' + appointment.appointmentId, { token })).data, appointment);
@@ -88,7 +88,7 @@ test('upgrading populated pre-delay/pre-cancellation PostgreSQL database preserv
   assert.equal(eventFeed.filter(item => item.type === 'report.delayed').length, 1);
   assert.equal((await request('/notifications/appointment-events/legacy-event/route', { token: 'mock-service' })).data.reason, 'ALREADY_HANDLED');
   const newRegistration = await request('/patients', { method: 'POST', body: { name: 'New after upgrade', mobile: '+12025550197', dateOfBirth: '1996-01-02', gender: 'undisclosed' } });
-  assert.equal(newRegistration.data.patientId, '100004');
+  assert.equal(newRegistration.data.patientId, '100011');
   const restarted = await start();
   const rerunOrder = (await restarted.request('/diagnostic-orders/order-scan-1', { token })).data;
   assert.equal(rerunOrder.reviewApproval.approvalId, orderResult.reviewApproval.approvalId);
@@ -100,7 +100,7 @@ test('upgrading populated pre-delay/pre-cancellation PostgreSQL database preserv
   assert.notEqual(rebooked.data.appointmentId, appointment.appointmentId);
   assert.equal((await restarted.request('/appointments/legacy-appointment', { token })).data.status, 'CANCELLED');
   assert.equal((await restarted.request('/appointments/legacy-pending/cancel', { method: 'POST', body: { confirmedByPatient: true }, token: other, key: 'legacy-pending-cancel' })).data.status, 'CANCELLED');
-  assert.ok((await restarted.request('/slots')).data.some(slot => slot.slotId === 'slot-2'));
+  assert.ok((await restarted.request('/slots?doctorId=DR001')).data.some(slot => slot.slotId === 'slot-2'));
   await assertCurrentSchema(db);
   t.diagnostic('Existing database: applied 001–003, seeded four legacy appointments, receipt, idempotency record and registration; upgraded 004–006; preserved all rows, backfilled one approval/event, reran startup and released/rebooked legacy reservations.');
 });

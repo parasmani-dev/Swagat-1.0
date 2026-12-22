@@ -80,7 +80,7 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
   const reschedule = await restarted(`/appointments/${id}/reschedule`, { ...booking, slotId: 'slot-2' }, token, 'move');
   assert.equal(reschedule.status, 200);
   assert.equal(reschedule.data.appointmentId, id);
-  assert.deepEqual((await restarted('/slots')).data.map(slot => slot.slotId), ['slot-1']);
+  assert.deepEqual((await restarted('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).map(slot => slot.slotId), ['slot-1']);
   assert.deepEqual((await events()).data.map(event => event.type), ['appointment.confirmed', 'appointment.rescheduled']);
   const retries = await Promise.all(apis.map(async (api) => {
     const session = await verify(api, String(100001 + loser));
@@ -132,15 +132,21 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     const casePath = '/escalations/' + created.data.caseId;
     assert.deepEqual((await apis[1]('/escalations', undefined, 'mock-triage')).data, []);
     assert.equal((await apis[1]('/escalations', undefined, 'mock-reception')).status, 403);
-    assert.equal((await apis[1](casePath + '/assign', { assigneeId: 'triage-demo' }, 'mock-reception')).status, 403);
+    assert.equal((await apis[1](casePath + '/assign', { assigneeId: 'NUR001' }, 'mock-reception')).status, 403);
     assert.equal((await apis[1](casePath + '/assign', { assigneeId: 'admin-demo' }, 'mock-supervisor')).status, 400);
-    const assigned = await Promise.all(apis.map(api => api(casePath + '/assign', { assigneeId: 'triage-demo' }, 'mock-supervisor')));
+    const assigned = await Promise.all(apis.map(api => api(casePath + '/assign', { assigneeId: 'NUR001' }, 'mock-supervisor')));
     assert.deepEqual(assigned.map(item => item.status).sort(), [200, 409]);
     assert.equal((await restarted('/escalations', undefined, 'mock-triage')).data[0].caseId, created.data.caseId);
     assert.equal((await restarted(casePath, { status: 'RESOLVED' }, 'mock-triage', undefined, 'PATCH')).status, 409);
     assert.equal((await restarted(casePath, { status: 'ACCEPTED' }, 'mock-triage', undefined, 'PATCH')).data.status, 'ACCEPTED');
     assert.equal((await apis[0](casePath, { status: 'RESOLVED' }, 'mock-triage', undefined, 'PATCH')).data.status, 'RESOLVED');
     assert.equal((await apis[1]('/escalations', undefined, 'mock-supervisor')).data[0].status, 'RESOLVED');
+    const cardiac = await apis[0]('/escalations', { summary: 'Cardiology callback', priority: 'ROUTINE', callId: 'cardiac-call', departmentId: 'cardiology' }, 'mock-service');
+    assert.equal(cardiac.status, 201);
+    const cardiacPath = '/escalations/' + cardiac.data.caseId;
+    assert.equal((await apis[0](cardiacPath + '/assign', { assigneeId: 'NUR001' }, 'mock-supervisor')).status, 409);
+    assert.equal((await apis[0](cardiacPath + '/assign', { assigneeId: 'NUR002' }, 'mock-supervisor')).status, 200);
+    assert.equal((await restarted(cardiacPath, { status: 'ACCEPTED' }, 'mock-triage-2', undefined, 'PATCH')).status, 200);
   });
   await t.test('confirmed scan and review remain linked and delay moves only the approved review', async () => {
     const patient = tokens[0];
@@ -227,10 +233,14 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     const adapter = createSyntheticHospitalAdapter(pools[0], diagnosticSlots);
     assert.equal((await adapter.getPatient('100001')).dob, '1990-01-01');
     assert.equal(await adapter.getPatient('999999'), null);
+    assert.equal(adapter.listDepartments().length, 4);
+    assert.equal(adapter.listDoctors('cardiology').length, 5);
+    assert.equal(adapter.listNurses('cardiology')[0].staffId, 'NUR002');
+    assert.equal((await adapter.getPatientHistory('100001')).historyReference, 'HIST-00001');
     assert.equal((await adapter.getOrder('order-scan-1')).patientExternalId, '100001');
     assert.equal((await adapter.getReportStatus('order-scan-1')).status, 'READY');
     const availability = await adapter.listAvailability('scan-resource', '2030-01-15');
-    assert.equal(availability.find(slot => slot.externalId === 'scan-1').status, 'booked');
+    assert.ok(!availability.some(slot => slot.externalId === 'scan-1'));
     assert.equal(availability.find(slot => slot.externalId === 'scan-2').status, 'available');
     const slot = diagnosticSlots.find(slot => slot.slotId === 'scan-2');
     const request = { idempotencyKey: 'adapter-contract-demo', patientExternalId: '100002', items: [{
@@ -316,7 +326,7 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     assert.equal(callbackReplay.data.caseId, callback.caseId);
     const casePath = '/escalations/' + callback.caseId;
     assert.equal((await restarted(casePath + '/callback-contact', undefined, 'mock-triage')).status, 404);
-    assert.equal((await restarted(casePath + '/assign', { assigneeId: 'triage-demo' }, 'mock-supervisor')).status, 200);
+    assert.equal((await restarted(casePath + '/assign', { assigneeId: 'NUR001' }, 'mock-supervisor')).status, 200);
     assert.equal((await restarted(casePath + '/callback-contact', undefined, patient)).status, 403);
     assert.equal((await restarted(casePath + '/callback-contact', undefined, 'mock-triage')).data.recipient, '+12025550102');
     const unchanged = await restarted(path, undefined, patient);

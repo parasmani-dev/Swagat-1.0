@@ -4222,6 +4222,10 @@
           "callId": {
             "type": "string",
             "minLength": 1
+          },
+          "departmentId": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },

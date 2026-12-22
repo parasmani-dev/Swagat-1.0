@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
+import { slotEligibility, publicSlot } from '../hospital/slot-eligibility.mjs';
 import { hashToken } from './postgres-access.mjs';
-import { diagnosticOrders, diagnosticSlots } from '../hospital/synthetic-fixtures.mjs';
+import { diagnosticOrders, diagnosticSlots, scenarios, hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
 import { emitAppointmentEvent } from '../hospital/synthetic-adapter.mjs';
 import { reconcileReviewApproval } from '../hospital/report-delay-notifications.mjs';
 
@@ -14,21 +15,41 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query('SELECT pg_advisory_xact_lock(821001)');
     await setup.query(migration);
     await setup.query(await readFile(new URL('./002-access.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
     for (const member of staff) {
+      // Retain historical case references when retiring legacy fixture identities.
+      await setup.query(`UPDATE swagat_staff SET enabled = false, token_hash = $3
+        WHERE token_hash = $1 AND staff_id <> $2`, [hashToken(member.token), member.staffId, hashToken('retired-fixture:' + member.staffId)]);
       await setup.query('INSERT INTO swagat_staff (staff_id, role, token_hash) VALUES ($1, $2, $3) ON CONFLICT (staff_id) DO NOTHING', [member.staffId, member.role, hashToken(member.token)]);
+    }
+    for (const member of staff) {
+      await setup.query('UPDATE swagat_staff SET coverage_departments = $2 WHERE staff_id = $1', [member.staffId, member.coverageDepartmentIds ?? []]);
     }
     await setup.query(await readFile(new URL('./003-diagnostics.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./004-report-delay.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./005-cancellation.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./006-appointment-notifications.sql', import.meta.url), 'utf8'));
-    for (const slot of [...slots, ...diagnosticSlots]) {
-      await setup.query('INSERT INTO swagat_slots VALUES ($1) ON CONFLICT DO NOTHING', [slot.slotId]);
-    }
+    await setup.query('INSERT INTO swagat_slots (slot_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING', [[...slots, ...diagnosticSlots].map(slot => slot.slotId)]);
     for (const patient of patients) {
       await setup.query(`INSERT INTO swagat_patients (patient_id, name, mobile, date_of_birth, gender, whatsapp_opt_in)
         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (patient_id) DO NOTHING`,
       [patient.patientId, patient.name, patient.mobile, patient.dateOfBirth, patient.gender, patient.whatsappOptIn]);
     }
+    for (const patient of patients) {
+      const history = hospitalFixture.patientHistories.find(h => h.patientId === patient.patientId);
+      if (history) await setup.query('INSERT INTO swagat_patient_histories (patient_id, department_id, payload) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [patient.patientId, patient.departmentId, history]);
+    }
+    // Seed historical scenario reservations without emitting new booking notifications.
+    for (const appointment of scenarios.flatMap(scenario => scenario.appointments)) {
+      await setup.query('INSERT INTO swagat_appointments (appointment_id, patient_id, slot_id, status) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+        [appointment.appointmentId, appointment.patientId, appointment.slotId, appointment.status]);
+    }
+    // Advance the registration sequence beyond all existing and seeded IDs.
+    await setup.query('LOCK TABLE swagat_patients IN SHARE ROW EXCLUSIVE MODE');
+    await setup.query(`SELECT setval('swagat_patient_ids', GREATEST(
+      (SELECT last_value FROM swagat_patient_ids),
+      COALESCE((SELECT MAX(CASE WHEN patient_id ~ '^[0-9]+$' THEN patient_id::bigint END) FROM swagat_patients), 0)
+    ), true)`);
     for (const order of diagnosticOrders) {
       await setup.query('INSERT INTO swagat_diagnostic_orders VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [order.externalId, order.patientExternalId, order]);
       await setup.query('INSERT INTO swagat_reports VALUES ($1,$2) ON CONFLICT DO NOTHING', [order.externalId, { orderExternalId: order.externalId, status: 'ORDERED', expectedReadyAt: null, actualReadyAt: null, updatedAt: order.issuedAt, isEstimate: true }]);
@@ -90,7 +111,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
         if (rowCount) reject(409, 'LINKED_APPOINTMENT', 'Use the diagnostic review rescheduling workflow.');
       }
       const slot = slots.find(item => item.slotId === body.slotId);
-      if (!slot || Date.parse(slot.startsAt) <= clock()) reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
+      if (slotEligibility(slot, clock()) !== 'available') reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
       const result = {
         appointmentId: existing?.appointmentId ?? null, patientId: actor.id,
         slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
@@ -141,8 +162,8 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     async listSlots({ url }) {
       const { rows } = await pool.query("SELECT slot_id FROM swagat_appointments WHERE status <> 'CANCELLED'");
       const occupied = new Set(rows.map(row => row.slot_id));
-      return slots.filter(slot => Date.parse(slot.startsAt) > clock() && !occupied.has(slot.slotId) &&
-        (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId')));
+      return slots.filter(slot => slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId) &&
+        (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot);
     },
     async listAppointments({ actor }) {
       const { rows } = await pool.query(`SELECT a.appointment_id AS "appointmentId", a.patient_id AS "patientId", a.slot_id AS "slotId", a.status,

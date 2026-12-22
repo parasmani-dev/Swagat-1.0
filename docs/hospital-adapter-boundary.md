@@ -34,3 +34,7 @@ The present scheduling and diagnostic services also use local SQL for slot avail
 ## Synthetic-only behavior
 
 Fixed demo OTPs, mock service/staff tokens, fixture hospital patients and dates, capacity-one fixture slots, synthetic report changes, local adapter reservations, and mock WhatsApp/SMS delivery are demo behavior. The actual Twilio verification/voice integration, hospital credentials and field mapping, live notification provider configuration and live external failure/recovery tests remain integration work. The existing adapter interface and `APOLLO_TO_SWAGAT_FIELD_MAP` outline provide the integration boundary, not evidence of an Apollo or live HIS connection.
+
+## Synthetic HIS directory
+
+The demo source contains fictional departments, clinicians, patient histories, triage coverage, services and working schedules. Consultation and diagnostic booking enforce session eligibility, approved leave and capacity-one reservations. The synthetic adapter exposes directory and history operations alongside the existing HospitalAdapter contract. Department-aware triage assignment checks stored nurse coverage.

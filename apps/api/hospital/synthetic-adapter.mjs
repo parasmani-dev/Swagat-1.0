@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { slotEligibility } from './slot-eligibility.mjs';
+import { hospitalFixture } from './synthetic-fixtures.mjs';
 
 export async function emitAppointmentEvent(db, appointment, type) {
   const eventId = randomUUID();
@@ -27,11 +29,22 @@ export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.n
   const adapter = {
     adapterName: 'synthetic-postgres',
     supportsLinkedBooking: true,
+    listDepartments() { return structuredClone(hospitalFixture.departments); },
+    listDoctors(departmentId) { return structuredClone(hospitalFixture.doctors.filter(d => !departmentId || d.departmentId === departmentId)); },
+    listNurses(departmentId) {
+      return hospitalFixture.staff.filter(s => s.role === 'triage' && s.active && (!departmentId || s.coverageDepartmentIds.includes(departmentId)))
+        .map(({ token, ...nurse }) => structuredClone(nurse));
+    },
+    async getPatientHistory(externalId, db = pool) {
+      const { rows: [history] } = await db.query('SELECT department_id, payload FROM swagat_patient_histories WHERE patient_id = $1', [externalId]);
+      return history ? { departmentId: history.department_id, ...history.payload } : null;
+    },
     async getPatient(externalId, db = pool) {
       const { rows: [patient] } = await db.query('SELECT *, date_of_birth::text AS birth_date FROM swagat_patients WHERE patient_id = $1', [externalId]);
       if (!patient) return null;
+      const history = await adapter.getPatientHistory(externalId, db);
       return { externalId, displayName: patient.name, dob: patient.birth_date,
-        preferredLanguage: 'en', identifiers: [{ type: 'mrn', value: externalId, verified: true },
+        preferredLanguage: history?.communicationPreference?.language ?? 'en', identifiers: [{ type: 'mrn', value: externalId, verified: true },
           { type: 'phone', value: patient.mobile, verified: false }], synthetic: true };
     },
     async getOrder(externalId, db = pool) {
@@ -43,8 +56,8 @@ export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.n
       const occupied = new Set(rows.map(row => row.slot_id));
       return slots.filter(slot => slot.doctorId === resourceExternalId && slot.startsAt.slice(0, 10) === date).map(slot => ({
         externalId: slot.slotId, resourceExternalId, startsAt: slot.startsAt, endsAt: slot.endsAt,
-        capacity: 1, status: occupied.has(slot.slotId) ? 'booked' : Date.parse(slot.startsAt) <= clock() ? 'expired' : 'available',
-      }));
+        capacity: 1, status: occupied.has(slot.slotId) ? 'booked' : slotEligibility(slot, clock()),
+      })).filter(slot => slot.status === 'available');
     },
     async getReportStatus(orderExternalId, db = pool) {
       const { rows: [report] } = await db.query('SELECT payload FROM swagat_reports WHERE order_id = $1', [orderExternalId]);
@@ -66,7 +79,7 @@ export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.n
       const ids = request.items.map(item => item.slotExternalId);
       if (new Set(ids).size !== ids.length || request.items.some(item => {
         const slot = byId.get(item.slotExternalId);
-        return !slot || Date.parse(slot.startsAt) <= clock() || !item.resourceExternalIds?.includes(slot.doctorId) || item.serviceExternalId !== (slot.serviceId ?? 'consultation') ||
+        return slotEligibility(slot, clock()) !== 'available' || !item.resourceExternalIds?.includes(slot.doctorId) || item.serviceExternalId !== (slot.serviceId ?? 'consultation') ||
           Date.parse(item.startsAt) !== Date.parse(slot.startsAt) || Date.parse(item.endsAt) !== Date.parse(slot.endsAt);
       })) return finish(rejected('INVALID_SLOT', 'Choose valid hospital slots.'));
       const savedBookings = [];

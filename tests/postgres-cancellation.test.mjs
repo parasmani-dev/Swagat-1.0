@@ -85,7 +85,7 @@ test('consultation cancellation requires confirmation, preserves history and rel
   assert.equal((await api(path + '/cancel', { ...cancel, reason: 'Different reason' }, patient, 'cancel-first')).data.code, 'REQUEST_KEY_REUSED');
   assert.deepEqual(await api(path + '/cancel', cancel, patient, 'new-key'), concurrent[0]);
   assert.equal((await api(path + '/reschedule', booking('slot-2'), patient, 'cannot-reschedule')).data.code, 'APPOINTMENT_CANCELLED');
-  assert.deepEqual((await api('/slots')).data.map(slot => slot.slotId), ['slot-1', 'slot-2']);
+  assert.deepEqual((await api('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).map(slot => slot.slotId), ['slot-1', 'slot-2']);
   const replacement = await otherApi('/appointments', booking('slot-1'), other, 'rebook');
   assert.equal(replacement.status, 201);
   assert.notEqual(replacement.data.appointmentId, created.data.appointmentId);
@@ -128,7 +128,7 @@ test('concurrent cancellation competes safely with rescheduling and another pati
   assert.ok([200, 409].includes(rescheduled.status));
   if (rescheduled.status === 409) assert.equal(rescheduled.data.code, 'APPOINTMENT_CANCELLED');
   assert.equal((await api(path, undefined, patient)).data.status, 'CANCELLED');
-  assert.equal((await api('/slots')).data.length, 2);
+  assert.equal((await api('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).length, 2);
   const another = await api('/appointments', booking('slot-1'), patient, 'book-again');
   const anotherPath = '/appointments/' + another.data.appointmentId;
   const [release, compete] = await Promise.all([
@@ -139,7 +139,7 @@ test('concurrent cancellation competes safely with rescheduling and another pati
   if (compete.status === 409) assert.equal((await second('/appointments', booking('slot-1'), other, 'compete')).status, 201);
   const list = await second('/appointments', undefined, other);
   assert.equal(list.data.filter(item => item.status === 'CONFIRMED' && item.slotId === 'slot-1').length, 1);
-  assert.equal((await api('/slots')).data.some(slot => slot.slotId === 'slot-1'), false);
+  assert.equal((await api('/slots?doctorId=DR001')).data.some(slot => slot.slotId === 'slot-1'), false);
   assert.equal((await events(api)).filter(event => event.type === 'appointment.cancelled').length, 2);
 });
 
@@ -174,7 +174,7 @@ test('scan-only cancellation preserves the review and queues restricted staff fo
   assert.ok(!available.includes('review-1'));
   const casePath = '/escalations/' + result.data.staffFollowUpCaseId;
   assert.equal((await api(casePath + '/callback-contact', undefined, 'mock-triage')).status, 404);
-  assert.equal((await api(casePath + '/assign', { assigneeId: 'triage-demo' }, 'mock-supervisor')).status, 200);
+  assert.equal((await api(casePath + '/assign', { assigneeId: 'NUR001' }, 'mock-supervisor')).status, 200);
   assert.equal((await api(casePath + '/callback-contact', undefined, 'mock-triage')).data.recipient, '+12025550101');
   assert.equal((await api(path + '/report', { status: 'READY', actualReadyAt: '2030-01-15T11:00:00+05:30' }, 'mock-service')).status, 409);
   const second = await api(path + '/cancel', { ...cancel, scope: 'REVIEW' }, patient, 'review-too');
@@ -243,13 +243,13 @@ test('pending appointment cancellation releases the hold and keeps the historica
   const other = await verify(api, '100002');
   const booked = await api('/appointments', booking('slot-1'), patient, 'booking');
   await admin.query(`UPDATE ${schema}.swagat_appointments SET status = 'PENDING' WHERE appointment_id = $1`, [booked.data.appointmentId]);
-  assert.equal((await api('/slots')).data.some(slot => slot.slotId === 'slot-1'), false);
+  assert.equal((await api('/slots?doctorId=DR001')).data.some(slot => slot.slotId === 'slot-1'), false);
   const pendingMove = await api('/appointments/' + booked.data.appointmentId + '/reschedule', booking('slot-2'), patient, 'pending-move');
   assert.equal(pendingMove.status, 200);
   assert.equal(pendingMove.data.status, 'PENDING');
   assert.deepEqual((await api('/appointments/' + booked.data.appointmentId, undefined, patient)).data, pendingMove.data);
-  assert.ok((await api('/slots')).data.some(slot => slot.slotId === 'slot-1'));
-  assert.ok(!(await api('/slots')).data.some(slot => slot.slotId === 'slot-2'));
+  assert.ok((await api('/slots?doctorId=DR001')).data.some(slot => slot.slotId === 'slot-1'));
+  assert.ok(!(await api('/slots?doctorId=DR001')).data.some(slot => slot.slotId === 'slot-2'));
   const cancelled = await api('/appointments/' + booked.data.appointmentId + '/cancel', cancel, patient, 'pending-cancel');
   assert.equal(cancelled.data.status, 'CANCELLED');
   assert.equal((await api('/appointments', booking('slot-2'), other, 'after-release')).status, 201);
@@ -304,7 +304,7 @@ test('call disconnect after committed cancellation is safe to retry from a new v
   assert.equal(retried.status, 'CANCELLED');
   assert.equal((await nextCall.appointment(appointment.appointmentId)).status, 'CANCELLED');
   assert.equal((await events(anotherServer)).filter(event => event.type === 'appointment.cancelled').length, 1);
-  assert.ok((await anotherServer('/slots')).data.some(slot => slot.slotId === 'slot-1'));
+  assert.ok((await anotherServer('/slots?doctorId=DR001')).data.some(slot => slot.slotId === 'slot-1'));
 });
 
 test('invalid cancellation targets and confirmation boundaries leave appointments unchanged', { skip: !connectionString }, async t => {
@@ -385,7 +385,7 @@ test('expired slots cannot be offered or reserved and existing appointments rema
   const booked = await earlier('/appointments', booking('slot-1'), patient, 'before-start');
   const current = await start(() => Date.parse('2030-01-15T09:15:00+05:30'));
   const other = await verify(current, '100002');
-  assert.deepEqual((await current('/slots')).data.map(slot => slot.slotId), ['slot-2']);
+  assert.deepEqual((await current('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).map(slot => slot.slotId), ['slot-2']);
   assert.equal((await current('/appointments', booking('slot-1'), other, 'past')).status, 409);
   const diagnosticPath = '/diagnostic-orders/order-scan-2';
   assert.ok((await current(diagnosticPath + '/slots', undefined, other)).data.every(slot => slot.serviceId === 'review'));

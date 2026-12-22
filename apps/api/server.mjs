@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { makeOpenApi, operations, validateInput } from '../../packages/contracts/index.mjs';
+import { slotEligibility, publicSlot } from './hospital/slot-eligibility.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('../../fixtures/hospital.json', import.meta.url), 'utf8'));
 const routes = operations.map(([method, path, operation, optionsSchema, options]) => ({
@@ -40,15 +41,18 @@ async function bodyFrom(request) {
 export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now() } = {}) {
   const { patients, staff, departments, doctors, slots } = structuredClone(fixture);
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
-  const appointments = new Map();
+  const appointments = new Map(fixture.scenarios.flatMap(s => s.appointments).map(
+    ({ appointmentId, patientId, slotId, status }) => [appointmentId, { appointmentId, patientId, slotId, status }],
+  ));
   const challenges = new Map();
   const sessions = new Map();
   const cases = new Map();
+  const caseDepartments = new Map();
   const requests = new Map();
   const receipts = new Map();
   const notificationClaims = new Map();
   const events = [];
-  let nextPatient = 100003;
+  let nextPatient = 100001 + patients.length;
 
   async function authenticate(request, role) {
     if (!role) return null;
@@ -70,7 +74,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     return appointment;
   }
   function available(slotId) {
-    return slots.some(slot => slot.slotId === slotId && Date.parse(slot.startsAt) > clock()) &&
+    return slots.some(slot => slot.slotId === slotId && slotEligibility(slot, clock()) === 'available') &&
       ![...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
   }
   function saveAppointment({ request, actor, body, params, operation }) {
@@ -87,7 +91,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     const reschedule = operation === 'rescheduleAppointment';
     const existing = reschedule ? ownAppointment(params.appointmentId, actor) : null;
     if (existing?.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'A cancelled appointment cannot be rescheduled. Book a new appointment.');
-    if (!slots.some(slot => slot.slotId === body.slotId && Date.parse(slot.startsAt) > clock()) || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
+    if (!slots.some(slot => slot.slotId === body.slotId && slotEligibility(slot, clock()) === 'available') || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
       reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
     }
     const result = {
@@ -141,11 +145,11 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       sessions.set(accessToken, challenge.patientId);
       return { accessToken, patientId: challenge.patientId };
     },
-    listDepartments: () => departments,
+    listDepartments: () => departments.map(({ departmentId, name }) => ({ departmentId, name })),
     listDoctors: ({ url }) => doctors.filter(doctor =>
-      !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')),
+      !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')).map(({ doctorId, departmentId, name }) => ({ doctorId, departmentId, name })),
     listSlots: ({ url }) => slots.filter(slot => available(slot.slotId) &&
-      (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))),
+      (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot),
     listAppointments({ actor }) {
       return [...appointments.values()].filter(item => item.patientId === actor.id).map(item => ({ ...item,
         slot: slots.find(slot => slot.slotId === item.slotId), kind: 'CONSULTATION', diagnosticOrderId: null }));
@@ -176,8 +180,11 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     getAppointment: ({ params, actor }) => ownAppointment(params.appointmentId, actor),
     rescheduleAppointment: saveAppointment,
     createEscalation({ body }) {
-      const item = { ...body, caseId: randomUUID(), status: 'OPEN', assigneeId: null };
+      const { departmentId, ...details } = body;
+      if (departmentId && !departments.some(d => d.departmentId === departmentId)) reject(400, 'INVALID_DEPARTMENT', 'Choose a hospital department.');
+      const item = { ...details, caseId: randomUUID(), status: 'OPEN', assigneeId: null };
       cases.set(item.caseId, item);
+      if (departmentId) caseDepartments.set(item.caseId, departmentId);
       return item;
     },
     listEscalations({ actor }) {
@@ -188,7 +195,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     assignEscalation({ params, body }) {
       const item = find(cases, params.caseId);
       if (item.status !== 'OPEN') reject(409, 'CASE_STATE_CONFLICT', 'Assign an open case.');
-      if (!staff.some(member => member.staffId === body.assigneeId && member.role === 'triage')) {
+      if (!staff.some(member => member.staffId === body.assigneeId && member.role === 'triage' && member.active !== false && (!caseDepartments.has(item.caseId) || member.coverageDepartmentIds?.includes(caseDepartments.get(item.caseId))))) {
         reject(400, 'INVALID_ASSIGNEE', 'Choose a triage nurse.');
       }
       item.assigneeId = body.assigneeId;
