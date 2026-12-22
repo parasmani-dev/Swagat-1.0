@@ -3,10 +3,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export function createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersion = 'v22.0', fetcher = fetch } = {}) {
   if (!accessToken || !phoneNumberId) throw new TypeError('Meta accessToken and phoneNumberId are required');
   return {
-    async sendTemplate({ idempotencyKey, recipient, template, language = 'en_US', parameters = [] }) {
+    tracksMetaDelivery: true,
+    async sendTemplate({ idempotencyKey, recipient, template, language = 'en', parameters = [] }) {
       if (!/^\+[1-9][0-9]{7,14}$/.test(recipient)) throw new Error('Recipient must be an international phone number');
       const response = await fetcher(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
         method: 'POST',
+        signal: AbortSignal.timeout(12000),
         headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
         body: JSON.stringify({ messaging_product: 'whatsapp', to: recipient, type: 'template', template: {
           name: template, language: { code: language },
@@ -15,7 +17,9 @@ export function createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersio
       });
       const payload = await response.json();
       if (!response.ok) throw Object.assign(new Error(payload.error?.message ?? 'Meta WhatsApp request failed'), { status: response.status, payload });
-      return { status: 'SENT', messageId: payload.messages?.[0]?.id ?? null };
+      const messageId = payload.messages?.[0]?.id;
+      if (typeof messageId !== 'string' || !messageId) throw new Error('Meta did not return a message ID');
+      return { status: 'SENT', messageId };
     },
   };
 }

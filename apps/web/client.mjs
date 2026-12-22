@@ -63,12 +63,18 @@ export function createNotificationApi({ baseUrl = 'http://127.0.0.1:4100/v1', se
     consent: (patientId) => request('/notifications/consent/' + encodeURIComponent(patientId)),
     recipient: (patientId) => request('/notifications/recipient/' + encodeURIComponent(patientId)),
     appointmentNotificationRoute: (eventId) => request('/notifications/appointment-events/' + encodeURIComponent(eventId) + '/route'),
-    claimAppointmentNotification: (eventId) => request('/notifications/appointment-events/' + encodeURIComponent(eventId) + '/claim', { method: 'POST' }),
+    claimAppointmentNotification: (eventId, permanent) => request(
+      '/notifications/appointment-events/' + encodeURIComponent(eventId) + '/claim' + (permanent ? '?dispatch=meta' : ''),
+      { method: 'POST' },
+    ),
     reportDelayRoute: (eventId) => request('/notifications/report-delays/' + encodeURIComponent(eventId) + '/route'),
     claimReportDelay: (eventId) => request('/notifications/report-delays/' + encodeURIComponent(eventId) + '/claim', { method: 'POST' }),
     reportDelayCallback: (eventId) => request('/notifications/report-delays/' + encodeURIComponent(eventId) + '/callback', { method: 'POST' }),
-    recordDelivery: (eventId, status) => request('/notifications/deliveries', {
-      method: 'POST', body: { eventId, status },
+    recordMetaStatus: (messageId, status) => request('/notifications/whatsapp/status', {
+      method: 'POST', body: { messageId, status },
+    }),
+    recordDelivery: (eventId, status, messageId) => request('/notifications/deliveries', {
+      method: 'POST', body: { eventId, status, ...(messageId && { messageId }) },
     }),
   };
 }

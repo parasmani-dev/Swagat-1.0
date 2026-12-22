@@ -44,7 +44,10 @@ export const schemas = {
   AppointmentNotificationRoute: object({ channel: choice('WHATSAPP', 'NONE'), recipient: { type: ['string', 'null'] }, reason: { type: ['string', 'null'] } }),
   ReportDelayRoute: object({ channel: choice('WHATSAPP', 'SMS', 'CALLBACK', 'NONE'), recipient: { type: ['string', 'null'] }, callbackCaseId: { type: ['string', 'null'] }, reason: { type: ['string', 'null'] } }),
   CallbackCase: object({ caseId: string }),
-  DeliveryReceipt: object({ eventId: string, status: choice('SENT', 'DELIVERED', 'FAILED') }),
+  DeliveryReceipt: object({ eventId: string, status: choice('SENT', 'DELIVERED', 'READ', 'FAILED') }),
+  DeliveryReceiptInput: object({ eventId: string, status: choice('SENT', 'DELIVERED', 'FAILED'), messageId: { ...string, maxLength: 512 } }, ['eventId', 'status']),
+  MetaDeliveryStatus: object({ messageId: { ...string, maxLength: 512 }, status: choice('SENT', 'DELIVERED', 'READ', 'FAILED') }),
+  WebhookAccepted: object({ success: { const: true } }),
   Consent: object({ whatsappOptIn: boolean }),
   NotificationRecipient: object({ recipient: { anyOf: [{ type: 'string', pattern: '^\\+[1-9][0-9]{7,14}$' }, { type: 'null' }] } }),
   DiagnosticBooking: object({ scanSlotId: string, reviewSlotId: string, expectedReadyAt: timestamp, confirmedByPatient: { const: true } }),
@@ -87,11 +90,12 @@ export const operations = [
   ['GET', '/notifications/preferences', 'getMessagingConsent', 'MessagingConsent', { auth: 'patient', postgresOnly: true }],
   ['PATCH', '/notifications/preferences', 'updateMessagingConsent', 'MessagingConsent', { auth: 'patient', input: 'MessagingConsent', postgresOnly: true }],
   ['GET', '/notifications/appointment-events/{eventId}/route', 'getAppointmentNotificationRoute', 'AppointmentNotificationRoute', { auth: 'service' }],
-  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service' }],
+  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service', query: 'dispatch' }],
   ['GET', '/notifications/report-delays/{eventId}/route', 'getReportDelayRoute', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
   ['POST', '/notifications/report-delays/{eventId}/claim', 'claimReportDelay', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
   ['POST', '/notifications/report-delays/{eventId}/callback', 'createReportDelayCallback', 'CallbackCase', { auth: 'service', postgresOnly: true }],
-  ['POST', '/notifications/deliveries', 'recordNotificationDelivery', 'DeliveryReceipt', { auth: 'service', input: 'DeliveryReceipt' }],
+  ['POST', '/notifications/deliveries', 'recordNotificationDelivery', 'DeliveryReceipt', { auth: 'service', input: 'DeliveryReceiptInput' }],
+  ['POST', '/notifications/whatsapp/status', 'recordMetaWhatsAppStatus', 'WebhookAccepted', { auth: 'service', input: 'MetaDeliveryStatus' }],
 ];
 
 export function makeOpenApi() {

@@ -7,9 +7,33 @@ import { createApiClient } from './client.mjs';
 const root = fileURLToPath(new URL('./public', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
 const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
-export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers } = {}) {
+const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|verification\/(?:challenges|confirm)|appointments(?:\/[a-zA-Z0-9-]+(?:\/reschedule)?)?)$/;
+
+export function createWebServer({
+  supervisorApi, triageApi, listUnansweredTransfers,
+  patientApiOrigin = 'http://127.0.0.1:4100',
+} = {}) {
   return createServer(async (request, response) => {
     const pathname = request.url.split('?')[0];
+    if (pathname.startsWith('/v1/')) {
+      if (!patientPaths.test(pathname) || !['GET', 'POST'].includes(request.method)) {
+        return response.writeHead(404, jsonHeaders).end(JSON.stringify({ message: 'Route unavailable.' }));
+      }
+      try {
+        const headers = {};
+        for (const header of ['authorization', 'content-type', 'idempotency-key']) {
+          if (request.headers[header]) headers[header] = request.headers[header];
+        }
+        const upstream = await fetch(new URL(request.url, patientApiOrigin), {
+          method: request.method, headers, signal: AbortSignal.timeout(5000), redirect: 'error',
+          ...(request.method === 'POST' && { body: request, duplex: 'half' }),
+        });
+        const body = await upstream.text();
+        return response.writeHead(upstream.status, jsonHeaders).end(body);
+      } catch {
+        return response.writeHead(502, jsonHeaders).end(JSON.stringify({ message: 'Patient service unavailable.' }));
+      }
+    }
     const desk = pathname.split('/')[1];
     const deskApi = desk === 'staff' ? supervisorApi : desk === 'triage' ? triageApi : undefined;
     if (deskApi && request.method === 'GET' && pathname === '/' + desk + '/cases') {
@@ -78,5 +102,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     desks.listUnansweredTransfers = () => requestOutcomes('/unanswered-transfers');
   }
-  createWebServer(desks).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
+  createWebServer({ ...desks, patientApiOrigin: new URL(clientOptions.baseUrl).origin }).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
 }

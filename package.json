@@ -9,6 +9,8 @@
     "dev": "node --watch apps/api/server.mjs",
     "dev:phone": "node --watch apps/phone-agent/server.mjs",
     "dev:web": "node --watch apps/web/server.mjs",
+    "dev:whatsapp-webhook": "node --env-file-if-exists=.env apps/web/meta-webhook-server.mjs",
+    "dev:appointment-notifications": "node --env-file-if-exists=.env apps/web/report-delay-loop.mjs --appointments",
     "dev:report-notifications": "node apps/web/report-delay-loop.mjs",
     "contracts": "node packages/contracts/export-openapi.mjs",
     "test": "node --test tests/*.test.mjs"

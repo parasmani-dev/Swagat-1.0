@@ -129,6 +129,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   await invoke('getAppointmentNotificationRoute', { params: { eventId: cancellation.eventId }, token: service });
   await invoke('claimAppointmentNotification', { params: { eventId: cancellation.eventId }, token: service });
   await invoke('recordNotificationDelivery', { token: service, body: { eventId: cancellation.eventId, status: 'DELIVERED' } });
+  await invoke('recordMetaWhatsAppStatus', { token: service, body: { messageId: 'fixture-wamid', status: 'DELIVERED' } });
   const orderParams = { orderId: 'order-scan-2' };
   await invoke('listDiagnosticOrders', { token: two });
   await invoke('getDiagnosticOrder', { params: orderParams, token: two });

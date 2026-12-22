@@ -13,21 +13,24 @@ export function createAppointmentNotifications(pool, reject) {
       WHERE e.event_id = $1 AND e.payload->>'type' IN ('appointment.confirmed','appointment.rescheduled','appointment.cancelled')`, [eventId]);
     if (!item) reject(404, 'NOT_FOUND', 'Record unavailable.');
     let reason = null;
-    if (['SENT','DELIVERED'].includes(item.receipt_status)) reason = 'ALREADY_HANDLED';
+    if (['SENT','DELIVERED','READ'].includes(item.receipt_status)) reason = 'ALREADY_HANDLED';
     else if (item.superseded || !item.appointment_status || (item.payload.type === 'appointment.cancelled' ? item.appointment_status !== 'CANCELLED' : item.appointment_status !== 'CONFIRMED')) reason = 'STALE';
     else if (!item.whatsapp_opt_in) reason = 'NO_WHATSAPP_OPT_IN';
     return { item, response: { channel: reason ? 'NONE' : 'WHATSAPP', recipient: reason ? null : item.mobile, reason } };
   }
   return {
     async getAppointmentNotificationRoute({ params }) { return (await resolveRoute(pool, params.eventId)).response; },
-    async claimAppointmentNotification({ params }) {
+    async claimAppointmentNotification({ params, url }) {
       return transaction(pool, async db => {
         await db.query('SELECT event_id FROM swagat_events WHERE event_id = $1 FOR UPDATE', [params.eventId]);
         const { item, response } = await resolveRoute(db, params.eventId);
         if (response.channel === 'NONE') return response;
         if (item.claimed) return { channel: 'NONE', recipient: null, reason: 'IN_PROGRESS' };
-        await db.query(`INSERT INTO swagat_appointment_notification_claims (event_id, claim_until) VALUES ($1,now() + interval '5 minutes')
-          ON CONFLICT (event_id) DO UPDATE SET claim_until = EXCLUDED.claim_until`, [params.eventId]);
+        // An uncertain Meta response must not turn into a second provider send after a lease expires.
+        const permanent = url.searchParams.get('dispatch') === 'meta';
+        await db.query(`INSERT INTO swagat_appointment_notification_claims (event_id, claim_until)
+          VALUES ($1, CASE WHEN $2 THEN 'infinity'::timestamptz ELSE now() + interval '5 minutes' END)
+          ON CONFLICT (event_id) DO UPDATE SET claim_until = EXCLUDED.claim_until`, [params.eventId, permanent]);
         return response;
       });
     },

@@ -20,7 +20,7 @@ export function createWhatsAppNotificationWorker({ serviceApi, sender, clock = (
       template: templates[event.type],
       appointmentId: event.appointmentId,
     });
-    return { eventId: event.eventId, status: result.status ?? 'SENT', sentAt: clock() };
+    return { eventId: event.eventId, status: result.status ?? 'SENT', sentAt: clock(), ...(sender.tracksMetaDelivery && result.messageId && { messageId: result.messageId }) };
   };
 }
 

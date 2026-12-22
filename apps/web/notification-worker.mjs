@@ -29,7 +29,7 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
   async function deliverAppointment(event) {
     if (!serviceApi.claimAppointmentNotification) return deliver(event);
     if (!['appointment.confirmed', 'appointment.rescheduled', 'appointment.cancelled'].includes(event.type)) return { status: 'SKIPPED', reason: 'UNSUPPORTED_EVENT' };
-    const claim = await serviceApi.claimAppointmentNotification(event.eventId);
+    const claim = await serviceApi.claimAppointmentNotification(event.eventId, sender.tracksMetaDelivery);
     if (claim.channel === 'NONE') return { status: 'SKIPPED', reason: claim.reason };
     const current = await serviceApi.appointmentNotificationRoute(event.eventId);
     if (current.channel === 'NONE') return { status: 'SKIPPED', reason: current.reason };
@@ -47,7 +47,7 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
     for (const event of await serviceApi.events()) {
       const result = event.type === 'report.delayed' ? await deliverReportDelay(event) : await deliverAppointment(event);
       if (result.status === 'SENT' || result.status === 'DELIVERED') {
-        await serviceApi.recordDelivery(event.eventId, result.status);
+        await serviceApi.recordDelivery(event.eventId, result.status, event.type === 'report.delayed' ? undefined : result.messageId);
       }
       results.push({ eventId: event.eventId, ...result });
     }

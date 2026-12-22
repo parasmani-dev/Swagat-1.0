@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { slotEligibility, publicSlot } from '../hospital/slot-eligibility.mjs';
 import { hashToken } from './postgres-access.mjs';
 import { diagnosticOrders, diagnosticSlots, scenarios, hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
-import { emitAppointmentEvent } from '../hospital/synthetic-adapter.mjs';
+import { saveMetaDelivery } from './meta-whatsapp-delivery.mjs';
+import { emitAppointmentEvent, transaction } from '../hospital/synthetic-adapter.mjs';
 import { reconcileReviewApproval } from '../hospital/report-delay-notifications.mjs';
 
 const appointmentFields = 'appointment_id AS "appointmentId", patient_id AS "patientId", slot_id AS "slotId", status';
@@ -29,6 +30,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./004-report-delay.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./005-cancellation.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./006-appointment-notifications.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./008-meta-whatsapp-delivery.sql', import.meta.url), 'utf8'));
     await setup.query('INSERT INTO swagat_slots (slot_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING', [[...slots, ...diagnosticSlots].map(slot => slot.slotId)]);
     for (const patient of patients) {
       await setup.query(`INSERT INTO swagat_patients (patient_id, name, mobile, date_of_birth, gender, whatsapp_opt_in)
@@ -228,9 +230,12 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     },
     async recordNotificationDelivery({ body }) {
       try {
+        if (body.messageId) {
+          return await transaction(pool, db => saveMetaDelivery(db, body));
+        }
         const { rows } = await pool.query(`INSERT INTO swagat_receipts (event_id, status) VALUES ($1, $2)
-          ON CONFLICT (event_id) DO UPDATE SET status = CASE WHEN swagat_receipts.status = 'DELIVERED'
-          THEN 'DELIVERED' ELSE EXCLUDED.status END RETURNING event_id AS "eventId", status`, [body.eventId, body.status]);
+          ON CONFLICT (event_id) DO UPDATE SET status = CASE WHEN swagat_receipts.status IN ('DELIVERED', 'READ')
+          THEN swagat_receipts.status ELSE EXCLUDED.status END RETURNING event_id AS "eventId", status`, [body.eventId, body.status]);
         return rows[0];
       } catch (error) {
         if (error.code === '23503') reject(404, 'NOT_FOUND', 'Event unavailable.');

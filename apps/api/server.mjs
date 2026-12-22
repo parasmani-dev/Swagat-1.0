@@ -233,6 +233,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       return { whatsappOptIn: patient.whatsappOptIn };
     },
     recordNotificationDelivery({ body }) {
+      if (body.messageId) reject(503, 'POSTGRES_REQUIRED', 'Meta delivery tracking requires PostgreSQL mode.');
       if (!events.some(event => event.eventId === body.eventId)) reject(404, 'NOT_FOUND', 'Event unavailable.');
       if (receipts.get(body.eventId)?.status === 'DELIVERED') return receipts.get(body.eventId);
       receipts.set(body.eventId, body);
@@ -291,6 +292,8 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     const reportDelays = createReportDelayNotifications(pool, reject);
     const { createAppointmentNotifications } = await import('./persistence/appointment-notifications.mjs');
     const appointmentNotifications = createAppointmentNotifications(pool, reject);
+    const { createMetaDeliveryHandler } = await import('./persistence/meta-whatsapp-delivery.mjs');
+    appointmentNotifications.recordMetaWhatsAppStatus = createMetaDeliveryHandler(pool);
     const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications }, mode: 'postgres' });
     if (ownedPool) server.once('close', () => pool.end());
     return server;

@@ -147,7 +147,11 @@ The dataset also includes linked encounters, patient histories, service definiti
 
 `apps/web/meta-whatsapp.mjs` is the provider adapter. It sends approved template messages to Meta's Graph API, validates the recipient format, passes the event ID as the idempotency key, and verifies Meta's `X-Hub-Signature-256` webhook signature. `apps/web/notification-worker.mjs` consumes appointment events, checks WhatsApp opt-in, sends the template, and records the delivery result. Keep Meta credentials in environment variables and use `createMockWhatsAppSender` for local tests.
 
-The current Meta test setup uses these parameter-free Utility templates in `en_US`: `swagat_appointment_confirmed`, `swagat_appointment_rescheduled`, `swagat_appointment_cancelled`, and `swagat_report_delayed`. Portal URLs and template variables are intentionally deferred until the patient portal is deployed.
+For the Meta test number, set `META_WEBHOOK_VERIFY_TOKEN` to a random value you choose and `META_APP_SECRET` to the secret of the same Meta app in your local `.env` file. Run `npm run dev:whatsapp-webhook` from the repo root. It listens on `127.0.0.1:4174` by default (`META_WEBHOOK_PORT` overrides it) and serves only `/webhooks/whatsapp`.
+
+Run `ngrok http http://127.0.0.1:4174` or `cloudflared tunnel --url http://127.0.0.1:4174` in a second terminal. In the Meta app's WhatsApp webhook configuration, set the callback URL to `https://<tunnel-host>/webhooks/whatsapp`, enter the same verify token, verify and save, then subscribe to the `messages` field for incoming messages and delivery statuses. The receiver logs event counts for local testing, with in-memory deduplication. Use only verified test recipients.
+
+The current Meta test setup uses these parameter-free Utility templates in `en`: `swagat_appointment_confirmed`, `swagat_appointment_rescheduled`, `swagat_appointment_cancelled`, and `swagat_report_delayed`. Portal URLs and template variables are intentionally deferred until the patient portal is deployed.
 
 ## Team branches
 
@@ -297,7 +301,11 @@ The PostgreSQL cancellation suite covers verified ownership, declined/missing co
 
 ### Appointment notification replay protection
 
-The shared notification client now also uses `POST /v1/notifications/appointment-events/{eventId}/claim` and `GET /v1/notifications/appointment-events/{eventId}/route`. The backend checks current consent, current appointment status, a later event for the same appointment, recorded delivery, and an active five-minute notification lease. An obsolete booking confirmation or reschedule event is skipped if a cancellation already superseded it. A new worker can safely replay the event feed without resending recorded deliveries. Provider failure is recorded as `FAILED`; the lease prevents immediate concurrent retries and allows a later retry. As with report-delay delivery, externally ambiguous sends depend on provider reconciliation and idempotency. The appointment event itself remains available for audit.
+The notification worker checks current consent, appointment state, superseding events and recorded delivery before claiming an appointment event. Meta dispatch uses a non-expiring claim so a worker restart or an ambiguous provider response cannot trigger another send. Reconcile claimed events without a recorded provider message before deciding how to follow up. Mock workers retain the five-minute lease.
+
+Run the PostgreSQL API, then run `npm run dev:appointment-notifications` and `npm run dev:whatsapp-webhook` with `SWAGAT_NOTIFICATION_MODE=meta` and the same server-side API URL and service token. The worker links Meta's message ID to the appointment event. The webhook stores signed statuses even when they arrive before that link. Repeated statuses converge on a single record, with `READ` and `DELIVERED` taking precedence over `FAILED` and `SENT`. The webhook forwards only the provider ID and delivery status to the private API.
+
+For deployment, route only `/webhooks/whatsapp` on a stable HTTPS hostname to the loopback webhook listener. Register the stable URL in the existing Meta app with the configured verify token, retain the WABA and `messages` subscription, and confirm an actual signed status callback before retiring the temporary tunnel.
 
 Availability and booking also reject expired slots in both mock and PostgreSQL modes. Existing appointment history remains queryable after the scheduled start.
 

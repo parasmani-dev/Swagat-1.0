@@ -393,3 +393,46 @@ test('expired slots cannot be offered or reserved and existing appointments rema
   assert.equal((await current('/appointments/' + booked.data.appointmentId, undefined, patient)).data.status, 'CONFIRMED');
   assert.equal((await current('/appointments/' + booked.data.appointmentId + '/cancel', cancel, patient, 'started')).data.code, 'APPOINTMENT_STARTED');
 });
+
+test('Meta appointment receipts survive early, duplicate and out-of-order statuses', { skip: !connectionString }, async t => {
+  const { start, admin, schema } = await environment(t);
+  const api = await start();
+  const patient = await verify(api, '100001');
+  const appointment = await api('/appointments', booking('slot-1'), patient, 'meta-receipt');
+  assert.equal(appointment.status, 201);
+  const event = (await events(api)).find(item => item.appointmentId === appointment.data.appointmentId);
+  const { createNotificationApi } = await import('../apps/web/client.mjs');
+  const { createNotificationRunner } = await import('../apps/web/notification-worker.mjs');
+  const service = createNotificationApi({ baseUrl: api.baseUrl });
+  const restarted = createNotificationApi({ baseUrl: (await start()).baseUrl });
+  const messageId = 'fixture-meta-delivery';
+  let sends = 0;
+  const sender = {
+    tracksMetaDelivery: true,
+    async sendTemplate() {
+      sends++;
+      await service.recordMetaStatus(messageId, 'FAILED');
+      return { status: 'SENT', messageId };
+    },
+  };
+  await Promise.all([service, restarted].map(serviceApi => createNotificationRunner({ serviceApi, sender })()));
+  assert.equal(sends, 1);
+  async function checkStatus(status) {
+    const { rows } = await admin.query(`SELECT d.message_id, d.event_id, d.status, r.status AS receipt_status
+      FROM ${schema}.swagat_meta_whatsapp_deliveries d JOIN ${schema}.swagat_receipts r USING (event_id)
+      WHERE d.event_id = $1`, [event.eventId]);
+    assert.deepEqual(rows, [{ message_id: messageId, event_id: event.eventId, status, receipt_status: status }]);
+  }
+  await checkStatus('FAILED');
+  await createNotificationRunner({ serviceApi: restarted, sender })();
+  assert.equal(sends, 1);
+
+  await Promise.all([
+    service.recordMetaStatus(messageId, 'READ'),
+    restarted.recordMetaStatus(messageId, 'DELIVERED'),
+    restarted.recordMetaStatus(messageId, 'SENT'),
+  ]);
+  await restarted.recordMetaStatus(messageId, 'READ');
+  await service.recordMetaStatus(messageId, 'FAILED');
+  await checkStatus('READ');
+});
