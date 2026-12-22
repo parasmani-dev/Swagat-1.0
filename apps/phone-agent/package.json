@@ -1,1 +1,8 @@
-{ "name": "@swagat/phone-agent", "private": true, "type": "module" }
+{
+  "name": "@swagat/phone-agent",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "twilio": "^5.13.1"
+  }
+}
