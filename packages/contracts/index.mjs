@@ -12,9 +12,7 @@ const object = (properties, required = Object.keys(properties)) =>
 export const schemas = {
   Registration: object({ name: string, dateOfBirth: date, gender: string, mobile: { type: 'string', pattern: '^\\+[1-9][0-9]{7,14}$' } }),
   Patient: object({ patientId: id, name: string }),
-  VerificationStart: object({ patientId: id }),
-  Challenge: object({ challengeId: string }),
-  Verification: object({ challengeId: string, code: { type: 'string', pattern: '^[0-9]{6}$' } }),
+  PatientSignIn: object({ patientId: id }),
   PatientSession: object({ patientId: id, accessToken: string }),
   Department: object({ departmentId: string, name: string }),
   Doctor: object({ doctorId: string, departmentId: string, name: string }),
@@ -58,8 +56,7 @@ export const schemas = {
 // Method, path, operation ID, response schema, options.
 export const operations = [
   ['POST', '/patients', 'registerPatient', 'Patient', { input: 'Registration', success: 201 }],
-  ['POST', '/verification/challenges', 'startVerification', 'Challenge', { input: 'VerificationStart', success: 201 }],
-  ['POST', '/verification/confirm', 'verifyPatient', 'PatientSession', { input: 'Verification' }],
+  ['POST', '/patient-sessions', 'signInPatient', 'PatientSession', { input: 'PatientSignIn', success: 201 }],
   ['GET', '/directory/departments', 'listDepartments', 'Department', { array: true }],
   ['GET', '/directory/doctors', 'listDoctors', 'Doctor', { array: true, query: 'departmentId' }],
   ['GET', '/slots', 'listSlots', 'Slot', { array: true, query: 'doctorId' }],

@@ -36,12 +36,8 @@ function api(origin) {
   };
 }
 async function verify(request, patientId) {
-  const challenge = await request('/verification/challenges', { method: 'POST', body: { patientId } });
-  assert.equal(challenge.status, 201);
-  const session = await request('/verification/confirm', { method: 'POST', body: {
-    challengeId: challenge.data.challengeId, code: '123456',
-  } });
-  assert.equal(session.status, 200);
+  const session = await request('/patient-sessions', { method: 'POST', body: { patientId } });
+  assert.equal(session.status, 201);
   return session.data.accessToken;
 }
 const booking = slotId => ({ slotId, confirmedByPatient: true });
@@ -326,4 +322,39 @@ test('mock notification routing suppresses obsolete confirmations and replays of
   const replay = await run();
   assert.equal(replay[1].reason, 'ALREADY_HANDLED');
   assert.equal(sender.sent.size, 1);
+});
+
+ test('rolling mock availability uses current local dates and retains exclusive booking', async t => {
+  const now = Date.parse('2026-12-22T08:00:00+05:30');
+  const request = api(await start(t, createMockApi({ clock: () => now, rollingDates: true })));
+  const choices = (await request('/slots?doctorId=DR001')).data;
+  assert.ok(choices.length > 0);
+  assert.ok(choices.every(slot => Date.parse(slot.startsAt) > now && slot.startsAt.slice(0, 10) < '2027-01-05'));
+  assert.ok(choices.every(slot => slot.slotId.endsWith('@' + slot.startsAt.slice(0, 10))));
+  assert.ok(choices.every(slot => !Object.hasOwn(slot, 'sourceSlot')));
+  const token = await verify(request, '100001');
+  const other = await verify(request, '100002');
+  const body = booking(choices[0].slotId);
+  const first = await request('/appointments', { method: 'POST', body, token, key: 'rolling-book' });
+  assert.equal(first.status, 201);
+  assert.deepEqual(await request('/appointments', { method: 'POST', body, token, key: 'rolling-book' }), first);
+  assert.equal((await request('/appointments', { method: 'POST', body, token: other, key: 'different' })).status, 409);
+  assert.ok(!(await request('/slots?doctorId=DR001')).data.some(slot => slot.slotId === choices[0].slotId));
+});
+
+
+test('patient-ID sign-in supports the local portal and rejects unknown or malformed IDs', async t => {
+  const origin = await start(t, createMockApi());
+  const request = api(origin);
+  const preflight = await fetch(origin + '/v1/patient-sessions', { method: 'OPTIONS', headers: { origin: 'http://127.0.0.1:4173', 'access-control-request-method': 'POST' } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://127.0.0.1:4173');
+  const session = await request('/patient-sessions', { method: 'POST', body: { patientId: '100001' } });
+  assert.equal(session.status, 201);
+  assert.equal(session.data.patientId, '100001');
+  assert.ok(session.data.accessToken);
+  assert.equal((await request('/patient-sessions', { method: 'POST', body: { patientId: '999999' } })).status, 404);
+  assert.equal((await request('/patient-sessions', { method: 'POST', body: { patientId: 'wrong' } })).status, 400);
+  assert.equal((await request('/verification/challenges', { method: 'POST', body: { patientId: '100001' } })).status, 404);
+  assert.equal((await request('/appointments', { token: session.data.accessToken })).status, 200);
 });

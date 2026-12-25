@@ -3,9 +3,8 @@ import { test } from 'node:test';
 import { postgresEnvironment } from './support/postgres-environment.mjs';
 
 async function verify(request, patientId) {
-  const challenge = await request('/verification/challenges', { method: 'POST', body: { patientId } });
-  const session = await request('/verification/confirm', { method: 'POST', body: { challengeId: challenge.data.challengeId, code: '123456' } });
-  assert.equal(session.status, 200);
+  const session = await request('/patient-sessions', { method: 'POST', body: { patientId } });
+  assert.equal(session.status, 201);
   return session.data.accessToken;
 }
 

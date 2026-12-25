@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { makeOpenApi, operations, validateInput } from '../../packages/contracts/index.mjs';
-import { slotEligibility, publicSlot } from './hospital/slot-eligibility.mjs';
+import { publicSlot } from './hospital/slot-eligibility.mjs';
+import { createRollingConsultationSlots, rollingSlotEligibility } from './hospital/rolling-slots.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('../../fixtures/hospital.json', import.meta.url), 'utf8'));
 const routes = operations.map(([method, path, operation, optionsSchema, options]) => ({
@@ -38,13 +39,13 @@ async function bodyFrom(request) {
   catch { return reject(400, 'INVALID_JSON', 'Send a JSON object.'); }
 }
 
-export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now() } = {}) {
-  const { patients, staff, departments, doctors, slots } = structuredClone(fixture);
+export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now(), rollingDates = false } = {}) {
+  const { patients, staff, departments, doctors, slots: sourceSlots } = structuredClone(fixture);
+  const slots = rollingDates ? createRollingConsultationSlots(sourceSlots, clock()) : sourceSlots;
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
-  const appointments = new Map(fixture.scenarios.flatMap(s => s.appointments).map(
+  const appointments = new Map((rollingDates ? [] : fixture.scenarios.flatMap(s => s.appointments)).map(
     ({ appointmentId, patientId, slotId, status }) => [appointmentId, { appointmentId, patientId, slotId, status }],
   ));
-  const challenges = new Map();
   const sessions = new Map();
   const cases = new Map();
   const caseDepartments = new Map();
@@ -61,7 +62,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     const token = match[1];
     if (scheduling?.authenticate) return scheduling.authenticate(token, role);
     const assigned = staff.find(member => member.token === token);
-    if (role === 'patient' && sessions.has(token)) return { id: sessions.get(token), role };
+    if (role === 'patient' && sessions.get(token)?.expiresAt > Date.now()) return { id: sessions.get(token).patientId, role };
     if (role === 'service' && token === 'mock-service') return { id: 'mock-service', role };
     if (assigned && (role === assigned.role || role === 'staff')) {
       return { id: assigned.staffId, role: assigned.role };
@@ -74,7 +75,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     return appointment;
   }
   function available(slotId) {
-    return slots.some(slot => slot.slotId === slotId && slotEligibility(slot, clock()) === 'available') &&
+    return slots.some(slot => slot.slotId === slotId && rollingSlotEligibility(slot, clock()) === 'available') &&
       ![...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
   }
   function saveAppointment({ request, actor, body, params, operation }) {
@@ -91,7 +92,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     const reschedule = operation === 'rescheduleAppointment';
     const existing = reschedule ? ownAppointment(params.appointmentId, actor) : null;
     if (existing?.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'A cancelled appointment cannot be rescheduled. Book a new appointment.');
-    if (!slots.some(slot => slot.slotId === body.slotId && slotEligibility(slot, clock()) === 'available') || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
+    if (!slots.some(slot => slot.slotId === body.slotId && rollingSlotEligibility(slot, clock()) === 'available') || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
       reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
     }
     const result = {
@@ -127,23 +128,11 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       patientRecords.set(patientId, { ...body, patientId, whatsappOptIn: false });
       return { patientId, name: body.name };
     },
-    startVerification({ body }) {
-      const challengeId = randomUUID();
-      challenges.set(challengeId, { patientId: body.patientId, attempts: 0, expiresAt: Date.now() + 300_000 });
-      return { challengeId };
-    },
-    verifyPatient({ body }) {
-      const challenge = challenges.get(body.challengeId);
-      if (!challenge || challenge.expiresAt <= Date.now()) reject(401, 'VERIFICATION_FAILED', 'Start a new challenge.');
-      if (challenge.attempts >= 3) reject(429, 'TOO_MANY_ATTEMPTS', 'Start a new challenge.');
-      challenge.attempts++;
-      if (body.code !== '123456' || !patientRecords.has(challenge.patientId)) {
-        reject(401, 'VERIFICATION_FAILED', 'Verification failed.');
-      }
-      challenges.delete(body.challengeId);
+    signInPatient({ body }) {
+      if (!patientRecords.has(body.patientId)) reject(404, 'PATIENT_UNAVAILABLE', 'Patient ID unavailable.');
       const accessToken = randomUUID();
-      sessions.set(accessToken, challenge.patientId);
-      return { accessToken, patientId: challenge.patientId };
+      sessions.set(accessToken, { patientId: body.patientId, expiresAt: Date.now() + 3600000 });
+      return { accessToken, patientId: body.patientId };
     },
     listDepartments: () => departments.map(({ departmentId, name }) => ({ departmentId, name })),
     listDoctors: ({ url }) => doctors.filter(doctor =>
@@ -243,6 +232,17 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
+      const portalOrigins = [`http://127.0.0.1:${Number(process.env.WEB_PORT ?? 4173)}`, `http://localhost:${Number(process.env.WEB_PORT ?? 4173)}`];
+      if (portalOrigins.includes(request.headers.origin)) {
+        response.setHeader('Access-Control-Allow-Origin', request.headers.origin);
+        response.setHeader('Vary', 'Origin');
+        if (request.method === 'OPTIONS') {
+          response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+          response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key');
+          return response.writeHead(204).end();
+        }
+      }
+
       if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode, ok: true });
       if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, makeOpenApi());
       for (const { method, operation, options, pattern } of routes) {
@@ -270,9 +270,9 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   });
 }
 
-export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', staff = fixture.staff, clock = () => Date.now() } = {}) {
+export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', staff = fixture.staff, clock = () => Date.now() } = {}) {
   const { createPostgresScheduling } = await import('./persistence/postgres-scheduling.mjs');
-  const { createPostgresAccess, createDemoVerificationProvider } = await import('./persistence/postgres-access.mjs');
+  const { createPostgresAccess } = await import('./persistence/postgres-access.mjs');
   if (!pool && !connectionString) throw new Error('DATABASE_URL is required');
   const ownedPool = !pool;
   if (!pool) {
@@ -280,7 +280,7 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     pool = new Pool({ connectionString });
   }
   try {
-    const access = createPostgresAccess(pool, { provider: verificationProvider ?? createDemoVerificationProvider(), serviceToken, reject });
+    const access = createPostgresAccess(pool, { serviceToken, reject });
     const { diagnosticSlots } = await import('./hospital/synthetic-fixtures.mjs');
     const { createSyntheticHospitalAdapter } = await import('./hospital/synthetic-adapter.mjs');
     const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
@@ -301,6 +301,6 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.MOCK_API_PORT ?? 4100);
-  const server = process.env.DATABASE_URL ? await createPostgresApi() : createMockApi();
+  const server = process.env.DATABASE_URL ? await createPostgresApi() : createMockApi({ rollingDates: process.env.SWAGAT_DEMO_ROLLING_DATES !== '0' });
   server.listen(port, '127.0.0.1', () => console.log('Swagat API on http://127.0.0.1:' + port));
 }

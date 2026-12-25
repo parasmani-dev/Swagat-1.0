@@ -44,9 +44,8 @@ async function environment(t) {
   return { start, admin, schema };
 }
 async function verify(api, patientId) {
-  const challenge = await api('/verification/challenges', { patientId });
-  const session = await api('/verification/confirm', { challengeId: challenge.data.challengeId, code: '123456' });
-  assert.equal(session.status, 200);
+  const session = await api('/patient-sessions', { patientId });
+  assert.equal(session.status, 201);
   return session.data.accessToken;
 }
 const events = api => api('/notifications/events', undefined, 'mock-service').then(result => result.data);

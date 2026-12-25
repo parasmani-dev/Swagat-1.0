@@ -124,8 +124,7 @@ From the repo root, run `uv run --script tests/exotel_smoke.py` and `npm test`. 
 
 ```powershell
 $swagatApi = 'http://127.0.0.1:4100/v1'
-$challenge = Invoke-RestMethod "$swagatApi/verification/challenges" -Method Post -ContentType 'application/json' -Body '{"patientId":"100001"}'
-$session = Invoke-RestMethod "$swagatApi/verification/confirm" -Method Post -ContentType 'application/json' -Body (@{ challengeId = $challenge.challengeId; code = '123456' } | ConvertTo-Json)
+$session = Invoke-RestMethod "$swagatApi/patient-sessions" -Method Post -ContentType 'application/json' -Body '{"patientId":"100001"}'
 Invoke-RestMethod "$swagatApi/appointments" -Method Post -ContentType 'application/json' -Headers @{
   Authorization = "Bearer $($session.accessToken)"
   'Idempotency-Key' = 'starter-book-slot-1'
@@ -165,7 +164,7 @@ The current Meta test setup uses these parameter-free Utility templates in `en_U
 4. Connect booking event → WhatsApp test recipient → authenticated portal. Deduplicate sends by event ID and check opt-in at send time.
 5. Connect supervisor assignment and triage acceptance. Define the hospital's emergency route and track actual call transfer separately from staff acceptance.
 
-The API and phone fixture bind to loopback. Fixture OTPs and service tokens are development-only. Keep the mock servers private. Database persistence, patient verification, conversational booking, WhatsApp delivery, and production staff screens are integration workstreams.
+The API and phone fixture bind to loopback. Patient-ID sign-in and service tokens are development-only. Keep the mock servers private. Database persistence, patient verification, conversational booking, WhatsApp delivery, and production staff screens are integration workstreams.
 
 ## Reuse from the existing Swagat
 
@@ -184,7 +183,7 @@ $env:DATABASE_URL = 'postgresql://swagat:swagat_demo@127.0.0.1:55432/swagat'
 npm run dev
 ```
 
-The API applies scheduling, access, and diagnostic migrations at startup. Without `DATABASE_URL`, the original in-memory mock runs. PostgreSQL mode persists patient registrations, bookings, retry results, appointment events and delivery receipts. Verification challenges, hashed session and staff tokens, staff roles, and escalation cases are also persisted. The default OTP provider and seeded staff tokens are synthetic development credentials. Keep this mode private and use demo patients only. The existing `/v1` contract and notification event shape are preserved.
+The API applies scheduling, access, and diagnostic migrations at startup. Without `DATABASE_URL`, the original in-memory mock runs. PostgreSQL mode persists patient registrations, bookings, retry results, appointment events and delivery receipts. Hashed session and staff tokens, staff roles, and escalation cases are also persisted. Patient-ID sign-in and seeded staff tokens are synthetic development behavior. Keep this mode private and use demo patients only. The existing `/v1` contract and notification event shape are preserved.
 
 Run the real-database concurrency test against a disposable development database (the test creates and drops its own isolated schema):
 
@@ -224,27 +223,13 @@ The booking call requires an `Idempotency-Key`. The expected time must follow th
 
 The response flags `reviewNeedsReschedule` if the review precedes the expected readiness. The original appointments stay reserved while the patient chooses. The response includes a durable `reviewApproval` containing its unique `approvalId` and status `AWAITING_PATIENT`. Obtain explicit agreement and call the review reschedule endpoint with a fresh `Idempotency-Key` and body such as `{"slotId":"review-2","approvalId":"<current approvalId>","confirmedByPatient":true}`. A patient who signs in again or returns by phone can use that same pending request. A changed report estimate invalidates the old approval ID; refresh the order and ask for consent again. The scan and review appointment IDs remain the same, only the review slot changes, and one `appointment.rescheduled` event is committed for that review. When the report is ready, submit `{"status":"READY","actualReadyAt":"2030-01-15T14:45:00+05:30"}` using the service token. The report update never contains clinical findings.
 
-### Twilio verification handoff
+### Synthetic patient-ID sign-in
 
-The backend owns the challenge lifecycle, per-patient initiation limit, three verification attempts, five-minute challenge expiry, single-use confirmation, and one-hour bearer session expiry. The PostgreSQL API accepts an injected provider implementing these asynchronous methods:
-
-```js
-const verificationProvider = {
-  async start({ mobile, challengeId }) {
-    // Return the provider's opaque verification reference after requesting OTP delivery.
-  },
-  async verify({ mobile, reference, code }) {
-    // Return true only after Twilio confirms this code for this recipient/reference.
-  },
-};
-const server = await createPostgresApi({ verificationProvider, serviceToken, staff });
-```
-
-The teammate connecting Twilio supplies these methods and production staff/service credentials. Use the default fixed-code provider only with synthetic data. A staff record consists of `staffId`, `role`, and `token`; the database stores only a hash of the staff token. Seeded roles are supervisor, triage, reception and admin. Only the supervisor may assign an open case to an enabled triage nurse. Triage can see and change assigned cases only. Emergency priority is persisted separately from any actual telephony transfer, which belongs to the phone integration.
+The voice agent and portal submit an existing numeric patient ID to `POST /v1/patient-sessions`. A known ID returns a bearer session valid for one hour. Unknown IDs are rejected. The backend continues checking session ownership and staff/service roles. Patient-ID-only sign-in is for local synthetic data; real patient deployment requires an independently verified identity method.
 
 ### Report delays after the original call
 
-The report service can update the diagnostic order independently of any open call. The report transaction persists the new estimate, creates or supersedes the pending review approval, and writes a `report.delayed` event. Its payload includes `orderId`, `approvalId` (null if no slot change is needed), the updated readiness time, and the existing review appointment ID. Repeating the same delay does not create a second notification. No clinical findings, phone number, or OTP are included in the event.
+The report service can update the diagnostic order independently of any open call. The report transaction persists the new estimate, creates or supersedes the pending review approval, and writes a `report.delayed` event. Its payload includes `orderId`, `approvalId` (null if no slot change is needed), the updated readiness time, and the existing review appointment ID. Repeating the same delay does not create a second notification. No clinical findings or phone number are included in the event.
 
 Run the independent report notification worker in another terminal while the PostgreSQL API is running:
 
@@ -304,3 +289,32 @@ Availability and booking also reject expired slots in both mock and PostgreSQL m
 ### PostgreSQL review evidence
 
 See [PostgreSQL integration and focused review evidence](docs/postgres-integration-evidence.md) for the full regression results, concurrent booking/cancellation/rescheduling and notification-claim checks, fresh and populated database migration tests, and OpenAPI operation coverage. The [external hospital adapter boundary](docs/hospital-adapter-boundary.md) identifies the synthetic-only behavior and requirements for a live hospital integration. The migration tests create and drop randomly named disposable databases, so the role in `TEST_DATABASE_URL` must be able to create and drop its own test databases as well as create isolated schemas.
+
+### Conversation mode (Issue #5)
+
+Use the existing Exotel demo setup above, then set `OPENAI_API_KEY` in the local demo environment and launch the same Python script with `--conversation --handoff` instead of `--vosk-model`. The OpenAI settings are configurable through `SWAGAT_OPENAI_MODEL` (default `gpt-4o-mini`), `SWAGAT_STT_MODEL` (default `gpt-4o-mini-transcribe`), `SWAGAT_TTS_MODEL` (default `gpt-4o-mini-tts`), and `SWAGAT_TTS_VOICE` (default `alloy`). The demo uses patient-ID sign-in and the existing Swagat appointment API. Do not use actual patient information.
+
+Set up synchronous Exotel Passthru routes for `/fallback/reception` and `/fallback/supervisor` under the failed nurse transfer and initial handoff rejection branches. Route a 200 result to the matching Connect group; a rejected route should proceed to the next fallback check or Hangup. Report unsuccessful nurse and fallback Connect outcomes to `/transfer-result` and `/fallback-result` respectively. Use the existing tokenized route prefix. Configure the final failed destination branch to play a hospital-approved message that the transfer did not connect before ending the call. The application exposes case-correlated transfer outcomes at `/internal/TOKEN/transfers` for local inspection.
+
+Offline conversation tests run with `python tests/conversation_test.py`. The Exotel protocol regression remains `uv run --script tests/exotel_smoke.py`. Run `npm test` for the backend suite, with `TEST_DATABASE_URL` configured for PostgreSQL integration. Live handset validation and comparison of model accuracy, language handling, latency, and cost require provider credentials and test calls; the defaults above are provisional.
+
+### Local microphone questions
+
+With the synthetic API running, launch `python -m uv run --env-file .env --script apps/phone-agent/local_voice.py` and open http://127.0.0.1:5003. Use synthetic data only. Try “How many doctors are in Cardiology?”, “Who are they?” and “Who is available tomorrow morning?” Compare names with the directory and open slots. Ask for directions with and without a configured `SWAGAT_HOSPITAL_ADDRESS`. Restart after changing configuration. Only put approved public information in the hospital fields and `SWAGAT_FAQ_*` entries in .env. Unknown details should be acknowledged.
+
+For eligible enquiries the local service sends the current question, language, relevant public facts and up to three previous topic/department summaries to a tool-free OpenAI writer. A second model request checks the draft. These calls add latency and token cost. If the checks fail or the six-second generation budget expires, the service uses a deterministic response. Model review is fallible. Booking confirmation, patient ID handling, clinical and private-record boundaries, and staff actions stay outside this writer. The phone integration does not enable it.
+
+Run `python -m uv run --script tests/local_voice_test.py` for credential-free regression tests with simulated speech and model responses.
+
+
+### Sarvam speech provider
+
+Both speech stages default to Sarvam. Set `SARVAM_API_KEY` in the server-side demo environment. `SWAGAT_STT_PROVIDER` and `SWAGAT_TTS_PROVIDER` independently accept `sarvam` or `openai`. Keep `OPENAI_API_KEY` for the conversation model. Sarvam defaults to `saaras:v4` speech recognition with automatic language detection and code-mixed transcripts, and `bulbul:v4-flash` speech synthesis with `shubh_enhi_ads`. Set `SWAGAT_SARVAM_STT_MODEL`, `SWAGAT_SARVAM_TTS_MODEL`, and `SWAGAT_SARVAM_SPEAKER` to override these defaults. When using a different synthesis model, select a compatible speaker. Sarvam synthesizes 8 kHz WAV, which the phone agent validates and converts to raw telephony PCM. English uses `en-IN`, while Hindi and Hinglish use `hi-IN`. Set both stages to `openai` to benchmark OpenAI speech using the same call scripts. The previous `SWAGAT_SPEECH_PROVIDER` setting is supported as a shared default when neither stage is specified. Automatic fallback is disabled.
+
+Run `python tests/sarvam_voice_test.py` to verify provider selection, request formats, multilingual inputs, valid audio decoding, and malformed/error responses without API credits. The actual quality and latency of either provider require handset testing.
+
+For live comparison, use identical English, Hindi and Hinglish booking and handoff scripts with each speech configuration. Record the expected and actual doctor/slot, spoken-digit accuracy, language switches, barge-in results, response times and provider usage charges. Report booking accuracy as correct confirmed bookings divided by attempted booking calls, median and slowest turn latency, and the combined billed OpenAI and Sarvam cost per call. Use synthetic patient IDs and omit transcripts, credentials, and patient identifiers from the evidence. Test nurse connection, routine reception fallback and urgent supervisor fallback separately.
+
+### Rolling demo appointment dates
+
+The mock API entry point now places consultation availability in a rolling fourteen-day window beginning today in hospital-local time (Asia/Kolkata). The synthetic schedules retain their weekdays, working hours, blocked slots and leave constraints. Demo reservations use date-specific slot IDs and reset when the in-memory API restarts. Set `SWAGAT_DEMO_ROLLING_DATES=0` in the server environment to restore the original fixed 2030 fixtures. PostgreSQL integration and its fixed-date regression fixtures retain their existing schedule.

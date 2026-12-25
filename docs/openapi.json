@@ -108,110 +108,12 @@
         }
       }
     },
-    "/verification/challenges": {
+    "/patient-sessions": {
       "post": {
-        "operationId": "startVerification",
+        "operationId": "signInPatient",
         "parameters": [],
         "responses": {
           "201": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Challenge"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid input",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Authentication required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Action forbidden",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Record unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Conflict",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many attempts",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VerificationStart"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/verification/confirm": {
-      "post": {
-        "operationId": "verifyPatient",
-        "parameters": [],
-        "responses": {
-          "200": {
             "description": "Success",
             "content": {
               "application/json": {
@@ -297,7 +199,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Verification"
+                "$ref": "#/components/schemas/PatientSignIn"
               }
             }
           }
@@ -3911,7 +3813,7 @@
           }
         }
       },
-      "VerificationStart": {
+      "PatientSignIn": {
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -3921,37 +3823,6 @@
           "patientId": {
             "type": "string",
             "pattern": "^[0-9]+$"
-          }
-        }
-      },
-      "Challenge": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "challengeId"
-        ],
-        "properties": {
-          "challengeId": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      },
-      "Verification": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "challengeId",
-          "code"
-        ],
-        "properties": {
-          "challengeId": {
-            "type": "string",
-            "minLength": 1
-          },
-          "code": {
-            "type": "string",
-            "pattern": "^[0-9]{6}$"
           }
         }
       },

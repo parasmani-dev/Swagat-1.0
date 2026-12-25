@@ -1,0 +1,501 @@
+"""Per-call conversation state and guarded Swagat API operations."""
+import asyncio
+import json
+import re
+import unicodedata
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from uuid import uuid4
+from datetime import datetime
+from hospital_vocabulary import department_for, is_booking_request
+
+
+class ApiError(Exception):
+    def __init__(self, status, code):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+class SwagatApi:
+    def __init__(self, base_url, service_token):
+        self.base_url = base_url.rstrip('/')
+        self.service_token = service_token
+
+    async def request(self, path, *, body=None, token=None, key=None):
+        def send():
+            headers = {'Accept': 'application/json'}
+            if token:
+                headers['Authorization'] = 'Bearer ' + token
+            if key:
+                headers['Idempotency-Key'] = key
+            data = None if body is None else json.dumps(body).encode()
+            if data is not None:
+                headers['Content-Type'] = 'application/json'
+            try:
+                with urlopen(Request(self.base_url + path, data=data, headers=headers), timeout=8) as response:
+                    return json.load(response)
+            except HTTPError as error:
+                with error:
+                    raise ApiError(error.code, json.load(error).get('code', 'HTTP_ERROR')) from None
+        return await asyncio.to_thread(send)
+
+
+DIGITS = dict(zip('zero one two three four five six seven eight nine'.split(), '0123456789'))
+DIGITS.update(zip('शून्य एक दो तीन चार पांच छह सात आठ नौ'.split(), '0123456789'))
+DIGITS.update(zip('zero ek do teen char paanch chhe saat aath nau'.split(), '0123456789'))
+DIGITS.update({'पाँच': '5', 'छः': '6', 'छह': '6', 'छे': '6', 'शुन्य': '0', 'जीरो': '0', 'ज़ीरो': '0', 'जिरो': '0', 'सिफर': '0', 'sifar': '0', 'oh': '0', 'chaar': '4', 'panch': '5', 'chhah': '6', 'che': '6', 'chheh': '6', 'sath': '7', 'sat': '7', 'aat': '8', 'ath': '8', 'nao': '9', 'shunya': '0', 'शून्य': '0', 'nil': '0', 'nought': '0', 'o': '0', 'शून्यं': '0', 'जीरो': '0', 'char': '4', 'paanch': '5', 'chhe': '6'})
+HINDI_NUMBERS = ('शून्य एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सतासी अट्ठासी नवासी नब्बे इक्यानवे बानवे तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे').split()
+NUMBER_WORDS = {word: value for value, word in enumerate(HINDI_NUMBERS)}
+NUMBER_WORDS.update({word: int(value) for word, value in DIGITS.items()})
+ROMAN_HINDI_NUMBERS = ('shunya ek do teen chaar paanch chhah saat aath nau das gyarah barah terah chaudah pandrah solah satrah atharah unnees bees ikkees baees teis chaubees pachchees chhabbees sattais atthais untees tees iktees battees taintees chauntees paintees chhattees saintees adtees untalees chalees iktalees bayalees taintalees chawalees paintalees chhiyalees saintalees adtalees unchaas pachas ikyavan bavan tirpan chauvan pachpan chhappan sattavan atthavan unsath saath iksath baasath tirsath chaunsath painsath chhiyasath sadsath adsath unhattar sattar ikhattar bahattar tihattar chauhattar pachhattar chhihattar satahattar athahattar unasi assi ikyasi bayasi tirasi chaurasi pachasi chhiyasi satasi atthasi navasi nabbe ikyanve banve tiranve chauranve pachanve chhiyanve sattanve atthanve ninyanve').split()
+NUMBER_WORDS.update({word: value for value, word in enumerate(ROMAN_HINDI_NUMBERS)})
+NUMBER_WORDS.update({'तेइस': 23, 'छप्पन': 56, 'पन्द्रह': 15, 'तीस': 30, 'दस': 10, 'teis': 23, 'teyis': 23, 'teees': 23, 'chappan': 56, 'chhappan': 56, 'das': 10, 'gyarah': 11, 'barah': 12})
+ENGLISH_TEENS = dict(zip('ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(), range(10, 20)))
+ENGLISH_TENS = dict(zip('twenty thirty forty fifty sixty seventy eighty ninety'.split(), range(20, 100, 10)))
+ENGLISH_TENS['thrity'] = 30
+NUMBER_WORDS.update(ENGLISH_TEENS)
+NUMBER_WORDS.update(ENGLISH_TENS)
+SCALES = {'सौ': 100, 'sau': 100, 'hundred': 100, 'हजार': 1000, 'हज़ार': 1000, 'hazar': 1000, 'hazaar': 1000, 'thousand': 1000, 'लाख': 100000, 'lakh': 100000, 'lac': 100000, 'लक्ष': 100000, 'million': 1000000, 'मिलियन': 1000000, 'crore': 10000000, 'करोड़': 10000000, 'करोड': 10000000, 'karod': 10000000}
+REPEATS = {'double': 2, 'डबल': 2, 'triple': 3, 'ट्रिपल': 3, 'quadruple': 4, 'quad': 4, 'क्वाड्रुपल': 4, 'चारबार': 4}
+
+
+def parse_digits(text):
+    phrase = unicodedata.normalize('NFKC', text).casefold().strip()
+    # Remove only a leading/trailing identity phrase, never arbitrary words.
+    phrase = re.sub(r'^(?:(?:my|the|mera|meri|मेरा|मेरी)\s+)?(?:patient\s+(?:id|number)|पेशेंट\s+(?:आईडी|आई डी|नंबर)|मरीज\s+(?:आईडी|नंबर))\s*(?:is|hai|है)?\s*[:,-]?\s*', '', phrase)
+    phrase = re.sub(r'\s+(?:hai|है|please|thank you)[.!?।]*$', '', phrase)
+    phrase = re.sub(r'^\s*(?:please\s+)?(?:my\s+)?(?:id|आईडी|आई डी|patient identifier|patient number|patient id)\s*(?:is|hai|है)?\s*[:,-]?\s*', '', phrase)
+    phrase = re.sub(r'\b(?:दो बार|do baar|two times)\b', 'double', phrase)
+    phrase = re.sub(r'\b(?:तीन बार|teen baar|three times)\b', 'triple', phrase)
+    phrase = re.sub(r'\b(?:चार बार|chaar baar|four times)\b', 'quadruple', phrase)
+    parts = [word for word in re.split(r'[\s,.:;!?।\-–—]+', phrase) if word]
+    if not parts or len(parts) > 128:
+        return None
+    # Merge spoken English tens plus a following single digit before processing
+    # the resulting groups as either a whole number or concatenated digits.
+    grouped = []
+    index = 0
+    while index < len(parts):
+        word = parts[index]
+        if word in ENGLISH_TENS and index + 1 < len(parts) and parts[index + 1] in DIGITS and DIGITS[parts[index + 1]] != '0':
+            grouped.append(str(ENGLISH_TENS[word] + int(DIGITS[parts[index + 1]])))
+            index += 2
+        else:
+            grouped.append(word)
+            index += 1
+    parts = grouped
+    if any(word in SCALES for word in parts):
+        total = 0
+        group = 0
+        pending = None
+        last_large = 10**12
+        hundred_seen = False
+        conjunction = False
+        for word in parts:
+            if word in {'and', 'और', 'aur'}:
+                if pending is not None or not (group or total) or conjunction:
+                    return None
+                conjunction = True
+                continue
+            if word in SCALES:
+                if conjunction:
+                    return None
+                scale = SCALES[word]
+                if scale == 100:
+                    if pending is None or not 1 <= pending <= 9 or hundred_seen:
+                        return None
+                    group = pending * 100
+                    pending = None
+                    hundred_seen = True
+                else:
+                    amount = group + (pending or 0)
+                    if not 0 < amount < scale or scale >= last_large:
+                        return None
+                    total += amount * scale
+                    group = 0
+                    pending = None
+                    hundred_seen = False
+                    last_large = scale
+            else:
+                value = int(word) if word.isdecimal() else NUMBER_WORDS.get(word)
+                if value is None or pending is not None or value >= last_large or (hundred_seen and value >= 100):
+                    return None
+                pending = value
+                conjunction = False
+        if conjunction:
+            return None
+        return str(total + group + (pending or 0))
+    result = []
+    repeat = 1
+    for part in parts:
+        if part in REPEATS and repeat == 1:
+            repeat = REPEATS[part]
+            continue
+        if part in DIGITS:
+            value = DIGITS[part]
+        elif part.isdecimal():
+            value = ''.join(str(unicodedata.decimal(char)) for char in part)
+        elif part in NUMBER_WORDS:
+            value = str(NUMBER_WORDS[part])
+        else:
+            return None
+        if repeat > 1 and len(value) != 1:
+            return None
+        result.append(value * repeat)
+        repeat = 1
+    return ''.join(result) if result and repeat == 1 else None
+
+
+def requested_time(text, available=()):
+    """Resolve common clock expressions; bare hours require a unique available AM/PM."""
+    phrase = unicodedata.normalize('NFKC', text).casefold().strip()
+    phrase = ''.join(str(unicodedata.decimal(char)) if char.isdecimal() else char for char in phrase)
+    phrase = re.sub(r'\b([ap])\s*\.\s*m\.?', r'\1m', phrase)
+    phrase = re.sub(r'\b([ap])\s+m\b', r'\1m', phrase)
+    phrase = phrase.strip(' .!?।')
+    morning = r'सुबह|सवेरे|subah|savere|morning'
+    afternoon = r'दोपहर|शाम|रात|dopahar|shaam|raat|afternoon|evening|night'
+    periods = set()
+    if re.search(r'(?<!\w)(?:am|' + morning + r')(?!\w)', phrase):
+        periods.add('am')
+    if re.search(r'(?<!\w)(?:pm|' + afternoon + r')(?!\w)', phrase):
+        periods.add('pm')
+    if len(periods) > 1:
+        return None
+    # Strip only ordinary time-request words, so a sentence with several
+    # competing times or unrelated numbers is left for clarification.
+    phrase = re.sub(r'(?<!\w)(?:am|pm|' + morning + '|' + afternoon + r'|at|around|about|please|baje|bajey|बजे|बजकर|बजके|ko|को|o clock)(?!\w)', ' ', phrase)
+    phrase = ' '.join(phrase.split())
+    quarter = re.match(r'^(साढ़े|साढ़े|सवा|पौने|saadhe|sadhe|sava|sawa|paune|pauney)\s+(.+)$', phrase)
+    minute = 0
+    if quarter:
+        modifier, phrase = quarter.groups()
+        minute = 30 if modifier in {'साढ़े','साढ़े','saadhe','sadhe'} else 15 if modifier in {'सवा','sava','sawa'} else 45
+    match = re.fullmatch(r'(\d{1,2})(?::(\d{2}))?', phrase)
+    if match:
+        hour = int(match.group(1))
+        if match.group(2) is not None:
+            if quarter:
+                return None
+            minute = int(match.group(2))
+    else:
+        hour = NUMBER_WORDS.get(phrase)
+        if hour is None:
+            return None
+    if not 0 <= hour <= 23 or not 0 <= minute < 60:
+        return None
+    if quarter and minute == 45:
+        hour = (hour - 1) % 24
+    if periods:
+        if not 1 <= hour <= 12:
+            return None
+        return f'{hour % 12 + (12 if "pm" in periods else 0):02d}:{minute:02d}'
+    if hour == 0 or hour > 12 or (match and match.group(2) is not None):
+        return f'{hour:02d}:{minute:02d}'
+    candidates = {f'{hour % 12:02d}:{minute:02d}', f'{hour % 12 + 12:02d}:{minute:02d}'}
+    matches = candidates.intersection(available)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+AFFIRMATIVE = {'yes', 'yes please', 'confirm', 'yes confirm', 'haan', 'han', 'ji haan', 'haan ji', 'हाँ', 'हां', 'जी हाँ', 'जी हां', 'हाँ जी', 'हां जी', 'confirm kar do', 'book kar do', 'बुक कर दीजिए', 'yes i confirm', 'yes book it', 'yes go ahead', 'yes that works', 'that works for me', 'please book it', 'please confirm', 'haan confirm kar do', 'ji bilkul', 'बिल्कुल', 'जी बिल्कुल', 'हाँ बुक कर दीजिए', 'हाँ कर दीजिए'}
+
+
+def normalized(text):
+    return ' '.join(''.join(char if unicodedata.category(char)[0] in {'L', 'M', 'N'} else ' ' for char in text.casefold()).split())
+
+
+MESSAGES = {
+    'en': {'greet': 'Hello, welcome to Swagat. How can I help?', 'id': 'Please say your numeric patient ID.', 'verified': 'Thank you. Which doctor or department would you like?', 'staff': 'I will request help from a staff member.', 'urgent': 'I will request urgent staff assistance now.', 'repeat': 'Could you please clarify?', 'unavailable': 'That slot is no longer available. Please choose another.', 'booked': 'Your appointment is confirmed.', 'unknown': 'I could not confirm the result. Please contact staff for assistance.', 'none': 'No matching slots are available. Would you like another doctor or date?', 'declined': 'Understood. Which slot would you prefer?', 'failed': 'The service is temporarily unavailable. Would you like staff help?'},
+    'hi': {'greet': 'नमस्ते, स्वागत में आपका स्वागत है। मैं आपकी क्या मदद करूँ?', 'id': 'कृपया अपना संख्यात्मक मरीज आईडी बताइए।', 'verified': 'धन्यवाद। आप किस डॉक्टर या विभाग को चुनना चाहते हैं?', 'staff': 'मैं स्टाफ से मदद का अनुरोध करूँगा।', 'urgent': 'मैं तुरंत स्टाफ से सहायता का अनुरोध करूँगा।', 'repeat': 'कृपया स्पष्ट बताइए।', 'unavailable': 'यह समय अब उपलब्ध नहीं है। कृपया दूसरा चुनें।', 'booked': 'आपकी अपॉइंटमेंट बुक हो गई है।', 'unknown': 'बुकिंग की पुष्टि नहीं हो पाई। कृपया स्टाफ से सहायता लें।', 'none': 'कोई समय उपलब्ध नहीं है। क्या आप दूसरा डॉक्टर या तारीख चाहते हैं?', 'declined': 'ठीक है। आप कौन सा समय चाहते हैं?', 'failed': 'सेवा अभी उपलब्ध नहीं है। क्या आप स्टाफ से मदद चाहते हैं?'},
+    'hinglish': {'greet': 'Namaste, Swagat mein welcome. Main aapki kya help kar sakta hoon?', 'id': 'Please apna numeric patient ID batayein.', 'verified': 'Thank you. Kaun se doctor ya department mein appointment chahiye?', 'staff': 'Main staff se help request karunga.', 'urgent': 'Main abhi urgent staff assistance request karunga.', 'repeat': 'Please thoda clearly batayein.', 'unavailable': 'Ye slot ab available nahi hai. Please doosra choose karein.', 'booked': 'Aapki appointment confirm ho gayi hai.', 'unknown': 'Booking ka result confirm nahi hua. Please staff se help lein.', 'none': 'Matching slots available nahi hain. Koi aur doctor ya date chahiye?', 'declined': 'Theek hai. Kaunsa slot chahiye?', 'failed': 'Service abhi available nahi hai. Staff se help chahiye?'}
+}
+
+
+class Conversation:
+    def __init__(self, api, model, call_id, handoff, *, questions=None):
+        self.questions = questions
+        self.api, self.model, self.call_id, self.handoff = api, model, call_id, handoff
+        self.state = 'intent'
+        self.language = 'en'
+        self.token = None
+        self.doctors = []
+        self.departments = []
+        self.department_id = None
+        self.doctor_id = None
+        self.selected_date = None
+        self.offered_slots = []
+        self.slots = []
+        self.selected = None
+        self.readback_complete = False
+        self.generation = 0
+        self.closed = False
+        self.case_requested = False
+        self.lock = asyncio.Lock()
+        self.last_action = None
+
+    def say(self, key):
+        return MESSAGES[self.language][key]
+
+    def interrupt(self):
+        self.generation += 1
+        self.readback_complete = False
+
+    def speech_complete(self, generation):
+        if self.state == 'confirm' and generation == self.generation:
+            self.readback_complete = True
+
+    def disconnect(self):
+        self.closed = True
+        self.token = None
+        self.interrupt()
+
+    async def escalate(self, urgent=False):
+        if not self.case_requested and not self.closed:
+            self.case_requested = True
+            self.state = 'handoff'
+            self.selected = None
+            await self.handoff('EMERGENCY' if urgent else 'ROUTINE')
+        return self.say('urgent' if urgent else 'staff')
+
+    async def handle(self, text):
+        async with self.lock:
+            if self.closed or not text.strip():
+                return None
+            self.last_action = None
+            try:
+                return await self._handle(text)
+            except (ApiError, OSError, TimeoutError, ValueError):
+                return self.say('failed')
+
+    async def _handle(self, text):
+        phrase = normalized(text)
+        general_help = {'help', 'i need help', 'i want help', 'can you help me', 'help me', 'मुझे मदद चाहिए', 'मदद चाहिए', 'मुझे सहायता चाहिए', 'मदद करो', 'mujhe madad chahiye', 'madad chahiye', 'mujhe help chahiye', 'help chahiye'}
+        if phrase in general_help:
+            self.last_action = 'clarify_help'
+            if re.search(r'[\u0900-\u097f]', text):
+                self.language = 'hi'
+            elif any(word in phrase.split() for word in ('mujhe', 'madad', 'chahiye')):
+                self.language = 'hinglish'
+            if self.state == 'confirm':
+                self.readback_complete = False
+                self.generation += 1
+            return {'en': 'What kind of help do you need?', 'hi': 'आपको किस तरह की मदद चाहिए?', 'hinglish': 'Aapko kis tarah ki help chahiye?'}[self.language]
+        if self.state == 'id':
+            digits = parse_digits(text)
+            if digits:
+                if re.search(r'[\u0900-\u097f]', text):
+                    self.language = 'hi'
+                try:
+                    result = await self.api.request('/patient-sessions', body={'patientId': digits})
+                except ApiError as error:
+                    if error.status == 404:
+                        return {'en': 'That patient ID was not found. Please say your patient ID again.', 'hi': 'यह मरीज आईडी नहीं मिली। कृपया अपना मरीज आईडी फिर बताइए।', 'hinglish': 'Ye patient ID nahi mili. Please apna patient ID phir batayein.'}[self.language]
+                    raise
+                if self.closed:
+                    return None
+                self.token = result['accessToken']
+                self.departments = await self.api.request('/directory/departments')
+                self.doctors = await self.api.request('/directory/doctors')
+                self.state = 'doctor'
+                return self.say('verified')
+            phrase = normalized(text)
+            if re.search(r'\b(?:emergency|urgent help|ambulance|urgent assistance)\b|आपातकाल|तुरंत मदद', phrase):
+                return await self.escalate(True)
+            if re.search(r'\b(?:staff|human|person|reception|nurse|help|speak to someone)\b|मदद|स्टाफ|कर्मचारी', phrase):
+                return await self.escalate()
+            return self.say('id')
+        safe = text
+        actions = ['clarify', 'staff', 'urgent', 'medical', 'unsupported']
+        actions += {'intent': ['book'], 'doctor': ['department', 'doctor'], 'doctor_choice': ['department', 'doctor'], 'date': ['date', 'department', 'doctor'], 'slots': ['date', 'slot', 'list_slots', 'doctor', 'department'], 'confirm': ['confirm', 'decline', 'slot', 'list_slots', 'doctor', 'date', 'department'], 'done': ['book'], 'id': [], 'handoff': []}.get(self.state, [])
+        if self.questions:
+            actions += self.questions.actions
+            if self.state == 'handoff':
+                actions.append('book')
+        decision = await self.model.choose(safe, self.state, self.language, actions, self.doctors, self.offered_slots if self.state in {'slots', 'confirm'} else self.slots, departments=self.departments)
+        language = decision.get('language')
+        if language in MESSAGES:
+            self.language = language
+        action = decision.get('action')
+        if self.questions and not self.closed:
+            decision = self.questions.resolve(text, decision)
+            action = decision.get('action')
+            if action in self.questions.actions or action in {'medical', 'unsupported'}:
+                self.last_action = action
+                return await self.questions.answer(self, text, decision)
+        phrase = normalized(safe)
+        if action in {'clarify', 'staff'} and phrase in {'किसी से बात करनी है', 'मुझे स्टाफ से बात करनी है', 'speak to staff', 'staff se baat karni hai'}:
+            action = 'staff'
+        if self.state in {'slots', 'confirm'} and action in {'clarify', 'slot', 'list_slots'}:
+            if re.search(r'\b(?:slots?|times?|availability|available)\b|समय|स्लॉट|उपलब्ध', phrase) and re.search(r'\b(?:what|which|when|tell|repeat|again|list|show|kya|kaun|batao|batayein)\b|क्या|कौन|बताइए|बताओ|दोबारा|फिर', phrase):
+                action = 'list_slots'
+        if self.state == 'confirm' and action not in {'staff', 'urgent', 'medical', 'unsupported'} and normalized(safe) in {'no', 'no thanks', 'no thank you', 'not now', 'no please', 'decline', 'cancel', 'nahi', 'nahin', 'na', 'ji nahi', 'nahi chahiye', 'नहीं', 'नही', 'ना', 'जी नहीं', 'नहीं चाहिए', 'नहीं करना', 'मत करो', 'नहीं धन्यवाद'}:
+            action = 'decline'
+        if self.state in {'doctor', 'doctor_choice'} and action in {'doctor', 'department', 'clarify'}:
+            department = department_for(safe, self.departments)
+            if department:
+                action = 'department'
+                decision['departmentId'] = department['departmentId']
+        if self.state in {'slots', 'confirm'} and action in {'clarify', 'slot', 'confirm', 'decline'}:
+            available_on_date = [slot['startsAt'][11:16] for slot in self.slots if slot['doctorId'] == self.doctor_id and slot['startsAt'].startswith(self.selected_date or '')]
+            time = requested_time(safe, available_on_date)
+            # Resolve exact clock times against all availability for the chosen
+            # date. A model cannot substitute a different displayed slot.
+            if time and self.selected_date and self.doctor_id:
+                matches = [slot for slot in self.slots if slot['doctorId'] == self.doctor_id and slot['startsAt'].startswith(self.selected_date) and slot['startsAt'][11:16] == time]
+                self.readback_complete = False
+                self.selected = None
+                self.state = 'slots'
+                if len(matches) == 1:
+                    slot = matches[0]
+                    if slot not in self.offered_slots:
+                        self.offered_slots.append(slot)
+                    action = 'slot'
+                    decision['slotId'] = slot['slotId']
+                else:
+                    self.last_action = 'time_unavailable'
+                    clock = datetime.strptime(time, '%H:%M').strftime('%I:%M %p').lstrip('0')
+                    message = {'en': f'The doctor is not available at {clock} on that date.', 'hi': f'उस तारीख को {clock} पर डॉक्टर उपलब्ध नहीं हैं।', 'hinglish': f'Us date par {clock} pe doctor available nahi hain.'}[self.language]
+                    return message + ' ' + self.slot_options(self.selected_date)
+        if action == 'clarify' and 'book' in actions and is_booking_request(safe):
+            action = 'book'
+        self.last_action = action if action in actions else 'invalid'
+        if self.closed:
+            return None
+        if action not in actions:
+            return self.say('repeat')
+        if action in {'staff', 'urgent'}:
+            return await self.escalate(action == 'urgent')
+        if action in {'medical', 'unsupported'}:
+            return {'en': 'I can help with appointment booking. Would you like to speak to staff?', 'hi': 'मैं अपॉइंटमेंट बुक करने में मदद कर सकता हूँ। क्या आप स्टाफ से बात करना चाहेंगे?', 'hinglish': 'Main appointment booking mein help kar sakta hoon. Kya aap staff se baat karna chahenge?'}[self.language]
+        if action == 'book':
+            self.state = 'id' if not self.token else 'doctor'
+            return self.say('id' if not self.token else 'verified')
+        if action == 'department':
+            department = next((d for d in self.departments if d['departmentId'] == decision.get('departmentId')), None)
+            if not department:
+                return self.say('repeat')
+            self.department_id = department['departmentId']
+            self.doctors = await self.api.request('/directory/doctors?' + urlencode({'departmentId': self.department_id}))
+            self.doctor_id = self.selected_date = self.selected = None
+            self.slots = self.offered_slots = []
+            self.readback_complete = False
+            self.state = 'doctor_choice'
+            names = ', '.join(d['name'] for d in self.doctors)
+            question = {'en': 'Which doctor would you prefer?', 'hi': 'आप किस डॉक्टर को चुनना चाहेंगे?', 'hinglish': 'Aap kaun se doctor ko prefer karenge?'}[self.language]
+            return f"{department['name']}: {names}. {question}" if names else self.say('none')
+        if action == 'doctor':
+            doctor = next((d for d in self.doctors if d['doctorId'] == decision.get('doctorId')), None)
+            if not doctor:
+                return self.say('repeat')
+            self.selected = None
+            self.selected_date = None
+            self.readback_complete = False
+            self.doctor_id = doctor['doctorId']
+            self.state = 'date'
+            self.slots = await self.api.request('/slots?' + urlencode({'doctorId': self.doctor_id}))
+            self.offered_slots = []
+            if not self.slots:
+                return self.say('none')
+            question = {'en': 'Which date would you prefer, or should I check the earliest available date?', 'hi': 'आप किस तारीख को पसंद करेंगे, या मैं सबसे जल्दी उपलब्ध तारीख देखूँ?', 'hinglish': 'Aap kaunsi date prefer karenge, ya main earliest available date check karun?'}[self.language]
+            return f"{doctor['name']}. {question}"
+        if action == 'date':
+            date = decision.get('date')
+            if not self.doctor_id or not date:
+                return self.say('repeat')
+            if date == 'earliest':
+                if not self.slots:
+                    return self.say('none')
+                date = min(slot['startsAt'][:10] for slot in self.slots)
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
+                return self.say('repeat')
+            self.selected = None
+            self.readback_complete = False
+            self.selected_date = date
+            self.state = 'slots'
+            return self.slot_options(date)
+        if action == 'list_slots':
+            self.selected = None
+            self.readback_complete = False
+            self.state = 'slots'
+            return self.slot_options(self.selected_date)
+        if action == 'slot':
+            slot = next((s for s in self.offered_slots if s['slotId'] == decision.get('slotId')), None)
+            if not slot:
+                return self.say('repeat')
+            self.selected = slot
+            self.state = 'confirm'
+            self.readback_complete = False
+            self.generation += 1
+            return self.readback()
+        if action == 'confirm':
+            if not self.selected or not self.readback_complete or normalized(text) not in AFFIRMATIVE:
+                self.readback_complete = False
+                self.generation += 1
+                return self.readback() if self.selected else self.say('repeat')
+            return await self.book()
+        if action == 'decline':
+            self.selected = None
+            self.readback_complete = False
+            self.state = 'slots'
+            return self.say('declined')
+        if self.state == 'confirm':
+            self.readback_complete = False
+            self.generation += 1
+            return self.readback()
+        if self.state in {'doctor', 'doctor_choice'}:
+            return {'en': 'Which doctor or department would you prefer? For example, Cardiology or General Medicine.', 'hi': 'आप किस डॉक्टर या विभाग में जाना चाहते हैं? जैसे कार्डियोलॉजी या जनरल मेडिसिन।', 'hinglish': 'Kaun se doctor ya department mein jaana chahenge? Jaise Cardiology ya General Medicine.'}[self.language]
+        if self.state == 'slots':
+            return self.slot_options(self.selected_date)
+        if self.state == 'intent':
+            return {'en': 'Would you like to book an appointment or speak to staff?', 'hi': 'क्या आप अपॉइंटमेंट बुक करना चाहते हैं या स्टाफ से बात करना चाहते हैं?', 'hinglish': 'Aap appointment book karna chahte hain ya staff se baat karna chahte hain?'}[self.language]
+        return self.say('repeat')
+
+    def slot_options(self, date=None):
+        self.offered_slots = sorted((s for s in self.slots if s['startsAt'].startswith(date or '')), key=lambda s: s['startsAt'])[:3]
+        if not self.offered_slots:
+            return self.say('none')
+        doctor = next(d['name'] for d in self.doctors if d['doctorId'] == self.offered_slots[0]['doctorId'])
+        from datetime import datetime
+        day = datetime.fromisoformat(self.offered_slots[0]['startsAt']).strftime('%d %B %Y')
+        times = ', '.join(datetime.fromisoformat(slot['startsAt']).strftime('%I:%M %p').lstrip('0') for slot in self.offered_slots)
+        question = {'en': 'Which time would you prefer?', 'hi': 'आप कौन सा समय चुनना चाहेंगे?', 'hinglish': 'Aap kaunsa time prefer karenge?'}[self.language]
+        return f"{doctor}, {day}: {times}. {question}"
+
+    def describe(self, slot):
+        from datetime import datetime
+        doctor = next(d['name'] for d in self.doctors if d['doctorId'] == slot['doctorId'])
+        local = datetime.fromisoformat(slot['startsAt'])
+        return f"{doctor}, {local.strftime('%d %B %Y')}, {local.strftime('%I:%M %p').lstrip('0')} IST"
+
+    def readback(self):
+        question = {'en': 'Do you confirm this appointment?', 'hi': 'क्या आप इस अपॉइंटमेंट की पुष्टि करते हैं?', 'hinglish': 'Kya aap ye appointment confirm karte hain?'}
+        return self.describe(self.selected) + '. ' + question[self.language]
+
+    async def book(self):
+        slot = self.selected
+        token = self.token
+        key = str(uuid4())
+        self.state = 'booking'
+        self.readback_complete = False
+        self.selected = None
+        for _ in range(2):
+            if self.closed:
+                return None
+            try:
+                result = await self.api.request('/appointments', body={'slotId': slot['slotId'], 'confirmedByPatient': True}, token=token, key=key)
+            except ApiError as error:
+                if error.code == 'SLOT_UNAVAILABLE':
+                    self.state = 'slots'
+                    self.slots = await self.api.request('/slots?' + urlencode({'doctorId': slot['doctorId']}))
+                    return self.say('unavailable') + ' ' + self.slot_options(self.selected_date)
+                if error.status < 500:
+                    break
+            except (OSError, TimeoutError):
+                continue
+            else:
+                self.state = 'done'
+                return self.say('booked') if result.get('status') == 'CONFIRMED' and result.get('slotId') == slot['slotId'] else self.say('unknown')
+        self.state = 'done'
+        return self.say('unknown')

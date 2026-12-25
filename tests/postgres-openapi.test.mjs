@@ -104,8 +104,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   const registered = await invoke('registerPatient', { body: { name: 'Contract patient', mobile: '+12025550199', dateOfBirth: '1999-01-01', gender: 'undisclosed' } });
   assert.match(registered.patientId, /^\d+$/);
   async function verify(patientId) {
-    const challenge = await invoke('startVerification', { body: { patientId } });
-    return (await invoke('verifyPatient', { body: { challengeId: challenge.challengeId, code: '123456' } })).accessToken;
+    return (await invoke('signInPatient', { body: { patientId } })).accessToken;
   }
   const one = await verify('100001');
   const two = await verify('100002');

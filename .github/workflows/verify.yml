@@ -35,4 +35,7 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install uv
+      - run: python tests/conversation_test.py
+      - run: python tests/sarvam_voice_test.py
       - run: uv run --script tests/exotel_smoke.py
+      - run: uv run --script tests/local_voice_test.py

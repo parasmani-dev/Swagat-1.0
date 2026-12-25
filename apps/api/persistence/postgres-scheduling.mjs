@@ -15,6 +15,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query('SELECT pg_advisory_xact_lock(821001)');
     await setup.query(migration);
     await setup.query(await readFile(new URL('./002-access.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./008-remove-challenges.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
     for (const member of staff) {
       // Retain historical case references when retiring legacy fixture identities.

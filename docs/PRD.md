@@ -7,7 +7,7 @@ Provide safe, phone-first patient access. Patients call a voice agent for admini
 ## Users and journeys
 
 - New patients provide name, date of birth, gender, and mobile number; the system creates a numeric patient ID.
-- Existing patients provide a patient ID and complete verification before protected actions.
+- In the synthetic demo, existing patients sign in using their numeric patient ID before protected actions. Production requires verified identity.
 - Receptionists handle registration and basic appointment requests; triage nurses handle assigned triage work; supervisors review chats/escalations and assign cases; admins manage configuration and access.
 - The agent rate-limits calls, verifies identity, captures the request, asks relevant follow-ups, uses approved tools for scheduling/rescheduling/cancellation/report-delay, and escalates sensitive, unclear, or urgent cases.
 
