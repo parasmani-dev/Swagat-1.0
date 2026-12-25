@@ -5,7 +5,7 @@
 # ///
 import base64
 import asyncio
-from datetime import date
+from datetime import date, datetime
 import sys
 from pathlib import Path
 import unittest
@@ -46,6 +46,27 @@ class ScriptedSpeech:
 
 
 class LocalVoiceTests(unittest.TestCase):
+    def test_emergency_directory_is_readonly_and_uses_previous_days_night_shift(self):
+        model = ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter((text, {}) for text in (
+            'Where is Emergency?', "Who's on duty?", 'Is it open now?',
+            'Can I book an appointment in Emergency?',
+        ))
+        api = FakeApi()
+        clock = lambda: datetime.fromisoformat('2026-12-26T02:00:00+05:30')
+        with TestClient(create_app(model, speech, api, clock=clock)) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                for expected in ('Emergency Entrance', 'Dr. Priya Nair and Dr. Varun Kale', '24/7', 'appointment is unnecessary'):
+                    ws.send_bytes(PCM)
+                    ws.receive_json()
+                    reply = ws.receive_json()
+                    self.assertIn(expected, reply['text'])
+                    self.assertEqual(reply['state'], 'intent')
+        self.assertEqual(api.calls, [])
+        self.assertEqual(model.calls, [])
+
     @patch.dict('os.environ', SWAGAT_HOSPITAL_ADDRESS='Example Road, Gate B')
     def test_generated_directions_reach_speaker_without_handoff(self):
         answer = 'Please come to Gate B on Example Road.'

@@ -21,6 +21,7 @@ from conversation import ApiError, Conversation, SwagatApi, DIGITS, parse_digits
 from hospital_vocabulary import department_for, keyterms_for
 from hospital_questions import HospitalQuestions
 from grounded_answers import GroundedAnswers
+from emergency_directory import emergency_reply
 from openai_voice import OpenAIConversation, OpenAIConversationError, create_openai_adapters
 
 
@@ -226,7 +227,9 @@ async def local_date_reply(text, conversation, api):
     return None
 
 
-def create_app(model, speech, api):
+def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME)):
+    fixture_path = Path(__file__).resolve().parents[2] / 'fixtures' / 'hospital.json'
+    emergency = json.loads(fixture_path.read_text(encoding='utf-8')).get('emergencyDepartment')
     app = FastAPI()
 
     @app.get('/')
@@ -243,6 +246,7 @@ def create_app(model, speech, api):
         call_id = 'local-' + str(uuid4())
         task = None
         connected = True
+        emergency_context = False
         async def handoff(priority):
             await api.request('/escalations', body={'callId': call_id, 'priority': priority,
                 'summary': 'Local synthetic voice test requested staff assistance.'}, token=api.service_token)
@@ -265,6 +269,7 @@ def create_app(model, speech, api):
                     await ws.send_json({'type': 'error', 'message': safe_error("Greeting synthesis", error)})
 
         async def respond(audio):
+            nonlocal emergency_context
             stage = "Speech recognition"
             try:
                 text = await speech.recognize(audio, SAMPLE_RATE, keyterms=keyterms_for(conversation))
@@ -276,7 +281,25 @@ def create_app(model, speech, api):
                 stage = "Conversation or backend"
                 urgent = re.search(r'\b(?:emergency|urgent|ambulance)\b|आपातकाल|तुरंत मदद', text, re.I)
                 reply = None
-                if not urgent:
+                enquiry = text
+                if emergency_context:
+                    followups = {'who s on duty': 'Who is on duty in Emergency?',
+                                 'who is on duty': 'Who is on duty in Emergency?',
+                                 'is it open': 'Is Emergency open?',
+                                 'is it open now': 'Is Emergency open now?'}
+                    enquiry = followups.get(normalized(text), text)
+                result = emergency_reply(enquiry, emergency, clock()) if emergency else None
+                emergency_context = result is not None
+                if result:
+                    conversation.language, reply = result
+                    conversation.last_action = 'emergency_information'
+                    questions.offer = False
+                    questions.pending_availability = None
+                    if conversation.state == 'confirm':
+                        conversation.interrupt()
+                        conversation.selected = None
+                        conversation.state = 'slots'
+                elif not urgent:
                     reply = await local_doctor_count_reply(text, conversation, api)
                     if reply is None:
                         reply = unavailable_orthopedics_reply(text, conversation)

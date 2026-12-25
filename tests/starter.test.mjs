@@ -325,11 +325,12 @@ test('mock notification routing suppresses obsolete confirmations and replays of
 });
 
  test('rolling mock availability uses current local dates and retains exclusive booking', async t => {
-  const now = Date.parse('2026-12-22T08:00:00+05:30');
+  let now = Date.parse('2026-12-26T00:00:00+05:30');
   const request = api(await start(t, createMockApi({ clock: () => now, rollingDates: true })));
   const choices = (await request('/slots?doctorId=DR001')).data;
   assert.ok(choices.length > 0);
-  assert.ok(choices.every(slot => Date.parse(slot.startsAt) > now && slot.startsAt.slice(0, 10) < '2027-01-05'));
+  assert.ok(choices.every(slot => Date.parse(slot.startsAt) > now && slot.startsAt.slice(0, 10) <= '2027-01-08'));
+  assert.ok(choices.some(slot => slot.startsAt.startsWith('2027-01-08')));
   assert.ok(choices.every(slot => slot.slotId.endsWith('@' + slot.startsAt.slice(0, 10))));
   assert.ok(choices.every(slot => !Object.hasOwn(slot, 'sourceSlot')));
   const token = await verify(request, '100001');
@@ -340,6 +341,14 @@ test('mock notification routing suppresses obsolete confirmations and replays of
   assert.deepEqual(await request('/appointments', { method: 'POST', body, token, key: 'rolling-book' }), first);
   assert.equal((await request('/appointments', { method: 'POST', body, token: other, key: 'different' })).status, 409);
   assert.ok(!(await request('/slots?doctorId=DR001')).data.some(slot => slot.slotId === choices[0].slotId));
+  now = Date.parse('2026-12-29T00:00:00+05:30');
+  const updated = (await request('/slots?doctorId=DR001')).data;
+  assert.ok(updated.every(slot => Date.parse(slot.startsAt) > now && slot.startsAt.slice(0, 10) <= '2027-01-11'));
+  assert.ok(updated.some(slot => slot.startsAt.startsWith('2027-01-11')));
+  const retained = choices.filter(slot => Date.parse(slot.startsAt) > now && slot.slotId !== choices[0].slotId);
+  assert.ok(retained.every(slot => updated.some(current => current.slotId === slot.slotId)));
+  const history = (await request('/appointments', { token })).data;
+  assert.equal(history[0].slot.startsAt, choices[0].startsAt);
 });
 
 

@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { makeOpenApi, operations, validateInput } from '../../packages/contracts/index.mjs';
 import { publicSlot } from './hospital/slot-eligibility.mjs';
-import { createRollingConsultationSlots, rollingSlotEligibility } from './hospital/rolling-slots.mjs';
+import { createRollingConsultationSlots, localDate, rollingSlotEligibility } from './hospital/rolling-slots.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('../../fixtures/hospital.json', import.meta.url), 'utf8'));
 const routes = operations.map(([method, path, operation, optionsSchema, options]) => ({
@@ -41,7 +41,16 @@ async function bodyFrom(request) {
 
 export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now(), rollingDates = false } = {}) {
   const { patients, staff, departments, doctors, slots: sourceSlots } = structuredClone(fixture);
-  const slots = rollingDates ? createRollingConsultationSlots(sourceSlots, clock()) : sourceSlots;
+  let slots = sourceSlots;
+  let slotDate;
+  const reservedSlots = new Map();
+  function currentSlots(now) {
+    if (rollingDates && localDate(now) !== slotDate) {
+      slotDate = localDate(now);
+      slots = createRollingConsultationSlots(sourceSlots, now);
+    }
+    return slots;
+  }
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
   const appointments = new Map((rollingDates ? [] : fixture.scenarios.flatMap(s => s.appointments)).map(
     ({ appointmentId, patientId, slotId, status }) => [appointmentId, { appointmentId, patientId, slotId, status }],
@@ -74,9 +83,8 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     if (!appointment || appointment.patientId !== actor.id) reject(404, 'NOT_FOUND', 'Record unavailable.');
     return appointment;
   }
-  function available(slotId) {
-    return slots.some(slot => slot.slotId === slotId && rollingSlotEligibility(slot, clock()) === 'available') &&
-      ![...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
+  function reserved(slotId) {
+    return [...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
   }
   function saveAppointment({ request, actor, body, params, operation }) {
     const key = request.headers['idempotency-key'];
@@ -92,7 +100,9 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     const reschedule = operation === 'rescheduleAppointment';
     const existing = reschedule ? ownAppointment(params.appointmentId, actor) : null;
     if (existing?.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'A cancelled appointment cannot be rescheduled. Book a new appointment.');
-    if (!slots.some(slot => slot.slotId === body.slotId && rollingSlotEligibility(slot, clock()) === 'available') || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
+    const now = clock();
+    const slot = currentSlots(now).find(item => item.slotId === body.slotId);
+    if (!slot || rollingSlotEligibility(slot, now) !== 'available' || (reserved(slot.slotId) && existing?.slotId !== slot.slotId)) {
       reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
     }
     const result = {
@@ -100,6 +110,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       patientId: actor.id, slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
     };
     appointments.set(result.appointmentId, result);
+    if (rollingDates) reservedSlots.set(slot.slotId, slot);
     requests.set(scope, { slotId: body.slotId, result });
     if (existing?.slotId !== body.slotId) events.push({
       eventId: randomUUID(), type: reschedule ? 'appointment.rescheduled' : 'appointment.confirmed',
@@ -137,11 +148,14 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     listDepartments: () => departments.map(({ departmentId, name }) => ({ departmentId, name })),
     listDoctors: ({ url }) => doctors.filter(doctor =>
       !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')).map(({ doctorId, departmentId, name }) => ({ doctorId, departmentId, name })),
-    listSlots: ({ url }) => slots.filter(slot => available(slot.slotId) &&
-      (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot),
+    listSlots({ url }) {
+      const now = clock();
+      return currentSlots(now).filter(slot => rollingSlotEligibility(slot, now) === 'available' && !reserved(slot.slotId) &&
+        (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot);
+    },
     listAppointments({ actor }) {
       return [...appointments.values()].filter(item => item.patientId === actor.id).map(item => ({ ...item,
-        slot: slots.find(slot => slot.slotId === item.slotId), kind: 'CONSULTATION', diagnosticOrderId: null }));
+        slot: reservedSlots.get(item.slotId) ?? sourceSlots.find(slot => slot.slotId === item.slotId), kind: 'CONSULTATION', diagnosticOrderId: null }));
     },
     cancelAppointment({ request, actor, params, body }) {
       const key = request.headers['idempotency-key'];
@@ -157,7 +171,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       if (body.expectedSlotId && body.expectedSlotId !== appointment.slotId) reject(409, 'APPOINTMENT_CHANGED', 'Refresh the appointment and confirm cancellation again.');
       const result = { ...appointment, status: 'CANCELLED' };
       if (appointment.status !== 'CANCELLED') {
-        const slot = slots.find(item => item.slotId === appointment.slotId);
+        const slot = reservedSlots.get(appointment.slotId) ?? sourceSlots.find(item => item.slotId === appointment.slotId);
         if (!slot || Date.parse(slot.startsAt) <= clock()) reject(409, 'APPOINTMENT_STARTED', 'Contact hospital staff to cancel this appointment.');
         appointments.set(result.appointmentId, result);
         events.push({ eventId: randomUUID(), type: 'appointment.cancelled', appointmentId: result.appointmentId, patientId: actor.id, occurredAt: new Date().toISOString() });

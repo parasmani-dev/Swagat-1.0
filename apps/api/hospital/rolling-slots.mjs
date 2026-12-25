@@ -3,7 +3,7 @@ import { slotEligibility } from './slot-eligibility.mjs';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const IST_MS = 330 * 60 * 1000;
 
-function localDate(ms) {
+export function localDate(ms) {
   return new Date(ms + IST_MS).toISOString().slice(0, 10);
 }
 
@@ -18,16 +18,16 @@ export function createRollingConsultationSlots(slots, now) {
   const today = localDate(now);
   const todayMs = Date.parse(today + 'T00:00:00Z');
   const baseDay = Date.parse('2030-01-14T00:00:00Z');
-  const weekShift = Math.floor((todayMs - baseDay) / (7 * DAY_MS)) * 7;
+  const cycleShift = Math.floor((todayMs - baseDay) / (14 * DAY_MS)) * 14;
   const end = new Date(todayMs + 14 * DAY_MS).toISOString().slice(0, 10);
   const results = [];
-  // The source contains two weeks. Use its first week repeatedly and preserve
-  // the second week's schedule exceptions for days in the next fixture week.
+  // Repeat the two-week template on a fixed calendar so dates shared by
+  // consecutive rolling windows retain the same slot IDs and schedules.
   for (const source of slots) {
     const sourceDay = source.startsAt.slice(0, 10);
     const sourceOffset = (Date.parse(sourceDay + 'T00:00:00Z') - baseDay) / DAY_MS;
     if (sourceOffset < 0 || sourceOffset >= 14) continue;
-    for (const shift of [weekShift - 14, weekShift, weekShift + 14]) {
+    for (const shift of [cycleShift, cycleShift + 14]) {
       const startsAt = shiftTimestamp(source.startsAt, shift);
       const day = startsAt.slice(0, 10);
       if (day < today || day >= end) continue;
