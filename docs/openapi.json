@@ -4278,6 +4278,43 @@
           }
         }
       },
+      "TriageNurse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "staffId",
+          "name",
+          "enabled",
+          "coverageDepartmentIds",
+          "dutyStatus"
+        ],
+        "properties": {
+          "staffId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "coverageDepartmentIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "dutyStatus": {
+            "type": "string",
+            "enum": [
+              "NOT_CONFIGURED"
+            ]
+          }
+        }
+      },
       "HospitalOverview": {
         "type": "object",
         "additionalProperties": false,
@@ -4285,6 +4322,7 @@
           "hospital",
           "departments",
           "doctors",
+          "nurses",
           "directory",
           "patients",
           "slots",
@@ -4309,6 +4347,12 @@
             "items": {
               "type": "object",
               "additionalProperties": true
+            }
+          },
+          "nurses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriageNurse"
             }
           },
           "directory": {

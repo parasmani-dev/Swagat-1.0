@@ -17,6 +17,14 @@ test('Care PostgreSQL sync, independent API races, linked review and restart pre
  assert.equal((await a.request('/staff/hospital',{token:patient})).status,403);
  assert.equal((await a.request('/staff/hospital',{token:'mock-triage'})).status,403);
  let overview=await ok(a,'/staff/hospital',{token:supervisor});assert.equal(overview.slots.length,3162);assert.equal(overview.patients.length,6);assert.equal(overview.hospital.name,'Swagat Care Hospital');
+ assert.deepEqual(overview.nurses.map(n=>n.name),['Nisha Pillai','Kiran Sood']);assert.ok(overview.nurses.every(n=>n.enabled&&n.dutyStatus==='NOT_CONFIGURED'));assert.doesNotMatch(JSON.stringify(overview.nurses),/token|mock-triage/);
+ const firstCase=await ok(a,'/escalations',{token:'mock-service',body:{callId:'browser-voice-test-call',priority:'ROUTINE',summary:'Patient requests staff assistance',departmentId:'general-medicine'}});
+ const secondCase=await ok(a,'/escalations',{token:'mock-service',body:{callId:'exotel-test-call',priority:'EMERGENCY',summary:'Urgent staff assistance requested',departmentId:'general-medicine'}});
+ await ok(a,'/escalations/'+firstCase.caseId+'/assign',{token:supervisor,body:{assigneeId:'NUR001'}});await ok(a,'/escalations/'+secondCase.caseId+'/assign',{token:supervisor,body:{assigneeId:'CARE-NURSE-02'}});
+ assert.deepEqual((await ok(b,'/escalations',{token:'mock-triage'})).map(item=>item.caseId),[firstCase.caseId]);assert.deepEqual((await ok(b,'/escalations',{token:'mock-triage-backup'})).map(item=>item.caseId),[secondCase.caseId]);
+ assert.equal((await b.request('/escalations/'+firstCase.caseId,{token:'mock-triage-backup',method:'PATCH',body:{status:'ACCEPTED'}})).status,404);
+ await ok(b,'/escalations/'+firstCase.caseId,{token:'mock-triage',method:'PATCH',body:{status:'ACCEPTED'}});await ok(b,'/escalations/'+secondCase.caseId,{token:'mock-triage-backup',method:'PATCH',body:{status:'ACCEPTED'}});
+ assert.equal((await ok(a,'/escalations',{token:supervisor})).filter(item=>item.status==='ACCEPTED').length,2);
  const rows=parseCsv(overview.csv);const scan9=rows.find(r=>r.slot_id==='DOC-011-2026-12-28-0900');scan9.booking_status='booked';scan9.patient_id='200002';const consult9=rows.find(r=>r.slot_id==='DOC-001-2026-12-28-0900');consult9.booking_status='booked';consult9.patient_id='200003';
  let csv=toCsv(rows),preview=await ok(a,'/staff/schedule/validate',{token:supervisor,body:{csv}});
  assert.equal(preview.changedSlots,2);await ok(a,'/staff/schedule/sync',{token:supervisor,body:{csv,validationToken:preview.validationToken}});

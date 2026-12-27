@@ -41,6 +41,14 @@ The Care profile defaults to a separate PostgreSQL schema `swagat_care`; it pres
 
 The local operations token is `mock-supervisor`. This is a **fictional local/staging credential**, not production authentication. Patient verification uses the existing fictional code `123456`. Do not expose these demo authentication paths as a real hospital service. Existing local supervisor/triage pages still require `SWAGAT_ENABLE_MOCK_STAFF=1`; the new dashboard requires an explicit supervisor bearer token on every private API request. No old hospital_admin password applies here.
 
+## Calls and triage dashboard
+
+The hospital dashboard includes **Calls & handoffs** and **Triage team**, using the existing authorized escalation API. It refreshes every five seconds while visible. The two accounts are **Nisha Pillai** (`NUR001`) and **Kiran Sood** (`CARE-NURSE-02`). Supervisors can assign requests to either enabled account; each nurse's workspace shows only their assigned requests and supports acceptance/resolution. Shift hours and on-duty availability are not supplied, so the dashboard does not infer them from account status. Tokens and hashes are never included in the nurse roster response.
+
+For this local fictional workspace only, Nisha's access token is `mock-triage` and Kiran's is `mock-triage-backup`. Enter the relevant token at `/triage`; the existing API enforces ownership independently of the UI. Configured deployment authentication remains a separate requirement.
+
+The browser and Exotel agents currently run on teammates' machines. Their full call lifecycle/conversations are not connected to this local dashboard. Existing handoff requests will appear once both agents use the same backend. The dashboard displays recorded call references, priorities, case status, assignments and acceptance. It never claims an accepted case proves a connected telephone call, never generates example conversations, and does not expose recordings. This update adds no agent runtime, ingestion endpoint, provider setting or database migration.
+
 ## Sheet workflow
 
 1. In Operations, connect with the local supervisor token, then open Doctor availability.
