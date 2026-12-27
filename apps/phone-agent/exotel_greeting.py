@@ -21,7 +21,9 @@ from urllib.request import Request, urlopen
 import uvicorn
 from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import Frame, InputAudioRawFrame, OutputAudioRawFrame, VADUserStartedSpeakingFrame
+from pipecat.frames.frames import (
+    Frame, InputAudioRawFrame, InputDTMFFrame, OutputAudioRawFrame, VADUserStartedSpeakingFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.audio.vad_processor import VADProcessor
@@ -47,6 +49,21 @@ HELP_PHRASES = ("i need help", "wait i need help", "i want to speak to someone",
 HANDOFF_WAIT_SECONDS = 60
 HANDOFF_ROUTE_SECONDS = 20
 logger = logging.getLogger("uvicorn.error")
+
+
+class PrivateKeypadSerializer(ExotelFrameSerializer):
+    """Filter media in wire order before Pipecat queues audio and keypad events separately."""
+
+    def __init__(self, stream_sid, keypad):
+        super().__init__(stream_sid=stream_sid)
+        self.keypad = keypad
+
+    async def deserialize(self, data):
+        frames = await super().deserialize(data)
+        self.keypad.pending_digits += sum(isinstance(frame, InputDTMFFrame) for frame in frames)
+        if self.keypad.private_entry:
+            return [frame for frame in frames if not isinstance(frame, InputAudioRawFrame)]
+        return frames
 
 
 def normalize_caller(value):
@@ -293,6 +310,9 @@ def create_app(
                 await worker.stop_when_done()
             transfer_task = asyncio.create_task(transfer())
 
+        keypad = PatientKeypad(api_port, caller) if patient_pin and not limited else None
+        serializer = (PrivateKeypadSerializer(call.stream_id, keypad) if keypad
+                      else ExotelFrameSerializer(stream_sid=call.stream_id))
         transport = FastAPIWebsocketTransport(
             websocket=websocket,
             params=FastAPIWebsocketParams(
@@ -300,15 +320,13 @@ def create_app(
                 audio_out_enabled=True,
                 audio_out_10ms_chunks=AUDIO_CHUNK_MS // 10,
                 audio_out_end_silence_secs=0 if enable_handoff else 2,
-                serializer=ExotelFrameSerializer(stream_sid=call.stream_id),
+                serializer=serializer,
             ),
         )
-        keypad = None
         processors = [transport.input()]
         if not limited:
             processors.extend([VADProcessor(vad_analyzer=SileroVADAnalyzer()), InterruptOnSpeech()])
             if voice_keys:
-                keypad = PatientKeypad(api_port, caller) if patient_pin else None
                 processors.append(VoiceDirectory(*voice_keys, api_port, can_book,
                                                  submit_case if enable_handoff else None, patient_id, keypad,
                                                  emergency if enable_handoff else None))

@@ -16,6 +16,7 @@ class PatientKeypad:
         self.port = port
         self.call_id = None
         self.closed = False
+        self.pending_digits = 0
         self.lock = threading.Lock()
         self.service = {"Content-Type": "application/json",
                         "Authorization": "Bearer " + os.environ.get("SWAGAT_SERVICE_TOKEN", "mock-service")}
@@ -29,7 +30,7 @@ class PatientKeypad:
 
     @property
     def private_entry(self):
-        return bool(self.digits or self.first_pin or (self.patient_id and not self.booking))
+        return bool(self.pending_digits or self.digits or self.first_pin or (self.patient_id and not self.booking))
 
     def post(self, path, body):
         request = Request(f"http://127.0.0.1:{self.port}{path}", json.dumps(body).encode(), self.service)

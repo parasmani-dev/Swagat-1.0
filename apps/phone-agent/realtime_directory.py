@@ -696,7 +696,11 @@ class VoiceDirectory(FrameProcessor):
                 self.pending = None
             self.audio.clear()
             self.speaking = False
-            reply = await asyncio.to_thread(self.keypad.press, frame.button.value)
+            try:
+                reply = await asyncio.to_thread(self.keypad.press, frame.button.value)
+            finally:
+                if self.keypad.pending_digits:
+                    self.keypad.pending_digits -= 1
             self.booking = self.keypad.booking
             if self.booking:
                 self.history.clear()

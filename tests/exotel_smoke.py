@@ -180,7 +180,7 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
                 await enroll("200001", "1990-02-15")
                 await enroll("200002", "1991-02-15")
                 agents = []
-                private_pcm = pin.encode() * 100
+                private_pcm = b"private-media-marker" * 30
                 original = phone.VoiceDirectory
 
                 def capture_agent(*args):
@@ -210,7 +210,13 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(await self.media(ws, "care-pin"), FALLBACK)
                 first = agents[0].keypad
                 self.assertIsNotNone(first.booking)
-                self.assertFalse(agents[0].audio)
+                self.assertFalse(bool(agents[0].audio), "Private audio reached the speech buffer")
+                await ws.send(json.dumps({"event": "media", "media": {
+                    "payload": base64.b64encode(GREETING).decode()}}))
+                async with asyncio.timeout(5):
+                    while not agents[0].audio:
+                        await asyncio.sleep(0.01)
+                self.assertEqual(agents[0].audio, GREETING)
                 rival = await private_call("200002")
                 booking = first.booking
                 self.assertEqual((await client.get("/appointments", headers={
