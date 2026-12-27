@@ -1,5 +1,9 @@
 # Swagat 1.0
 
+**Current hospital profile: Swagat Care Hospital.** Start with the [new dashboard, patient roster and Google Sheets CSV workflow](docs/swagat-care-setup.md). It uses 16 doctors, 3,162 supplied slots and fresh fictional patient IDs `200001`–`200006`. The operations dashboard is `/hospital` on this repository's web server (default port 4173), not the older Round 2 app on port 3000. PostgreSQL-backed CSV sync and existing booking tools share the same schedule.
+
+The older `100001`/`DR001`/2030 examples below describe the explicitly isolated `legacy-test` regression profile. They are retained as historical test/integration instructions; use the linked Care guide for the new dataset. No deployment or Meta callback change is included.
+
 ## Project documents
 
 - [PRD](docs/PRD.md) — product scope, journeys, and safety requirements

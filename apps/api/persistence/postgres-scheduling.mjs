@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { slotEligibility, publicSlot } from '../hospital/slot-eligibility.mjs';
 import { hashToken } from './postgres-access.mjs';
 import { diagnosticOrders, diagnosticSlots, scenarios, hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
-import { emitAppointmentEvent } from '../hospital/synthetic-adapter.mjs';
+import { emitAppointmentEvent,patientAllocationConflict } from '../hospital/synthetic-adapter.mjs';
 import { reconcileReviewApproval } from '../hospital/report-delay-notifications.mjs';
 
 const appointmentFields = 'appointment_id AS "appointmentId", patient_id AS "patientId", slot_id AS "slotId", status';
@@ -16,6 +16,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(migration);
     await setup.query(await readFile(new URL('./002-access.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./010-schedule-allocations.sql', import.meta.url), 'utf8'));
     for (const member of staff) {
       // Retain historical case references when retiring legacy fixture identities.
       await setup.query(`UPDATE swagat_staff SET enabled = false, token_hash = $3
@@ -117,10 +118,13 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
         slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
       };
       if (reschedule) {
+        const {rows:[target]}=await db.query('SELECT allocation_status FROM swagat_slots WHERE slot_id=$1 FOR UPDATE',[body.slotId]);
+        if(target?.allocation_status!=='available')reject(409,'SLOT_UNAVAILABLE','This slot is allocated or blocked. Choose another.');
+        if(await patientAllocationConflict(db,actor.id,[slot],[...slots,...diagnosticSlots]))reject(409,'PATIENT_OVERLAP','The patient has an overlapping external allocation.');
         await db.query('UPDATE swagat_appointments SET slot_id = $1 WHERE appointment_id = $2', [body.slotId, result.appointmentId]);
       } else {
         const outcome = await adapter.createBooking({ idempotencyKey: scope, patientExternalId: actor.id, items: [{
-          slotExternalId: slot.slotId, serviceExternalId: 'consultation', resourceExternalIds: [slot.doctorId],
+          slotExternalId: slot.slotId, serviceExternalId: slot.serviceId??'consultation', resourceExternalIds: [slot.doctorId],
           startsAt: slot.startsAt, endsAt: slot.endsAt,
         }] }, db);
         if (outcome.state !== 'confirmed') reject(409, outcome.failureCode ?? 'BOOKING_CONFLICT', outcome.failureMessage ?? 'Booking unavailable.');
@@ -160,8 +164,9 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       return rows[0];
     },
     async listSlots({ url }) {
+      const {rows:reserved}=await pool.query("SELECT slot_id FROM swagat_slots WHERE allocation_status<>'available'");
       const { rows } = await pool.query("SELECT slot_id FROM swagat_appointments WHERE status <> 'CANCELLED'");
-      const occupied = new Set(rows.map(row => row.slot_id));
+      const occupied = new Set([...rows,...reserved].map(row => row.slot_id));
       return slots.filter(slot => slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId) &&
         (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot);
     },
@@ -212,7 +217,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     rescheduleAppointment: saveAppointment,
     getAppointment: ({ params, actor }) => ownAppointment(pool, params.appointmentId, actor),
     async listNotificationEvents() {
-      const { rows } = await pool.query('SELECT payload FROM swagat_events ORDER BY sequence');
+      const { rows } = await pool.query("SELECT payload FROM swagat_events WHERE payload->>'type' IN ('appointment.confirmed','appointment.rescheduled','appointment.cancelled','report.delayed') ORDER BY sequence");
       return rows.map(row => row.payload);
     },
     async getNotificationRecipient({ params }) {

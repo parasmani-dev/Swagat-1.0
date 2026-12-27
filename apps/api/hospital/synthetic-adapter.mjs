@@ -21,10 +21,16 @@ export async function transaction(pool, callback) {
     throw error;
   } finally { db.release(); }
 }
+export async function patientAllocationConflict(db,patientId,items,slots){
+  const byId=new Map(slots.map(s=>[s.slotId,s]));
+  const {rows}=await db.query("SELECT slot_id FROM swagat_slots WHERE allocated_patient_id=$1 AND allocation_status='booked'",[patientId]);
+  return rows.some(row=>{const allocated=byId.get(row.slot_id);return allocated&&items.some(item=>Date.parse(item.startsAt)<Date.parse(allocated.endsAt)&&Date.parse(item.endsAt)>Date.parse(allocated.startsAt));});
+}
 
 // The synthetic hospital shares the PostgreSQL reservation ledger with the API.
 // A caller can supply its transaction when booking a linked diagnostic workflow.
 export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.now()) {
+  slots=[...new Map(slots.map(slot=>[slot.slotId,slot])).values()];
   const byId = new Map(slots.map(slot => [slot.slotId, slot]));
   const adapter = {
     adapterName: 'synthetic-postgres',
@@ -52,8 +58,9 @@ export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.n
       return order?.payload ?? null;
     },
     async listAvailability(resourceExternalId, date, db = pool) {
+      const {rows:reserved}=await db.query("SELECT slot_id FROM swagat_slots WHERE allocation_status<>'available'");
       const { rows } = await db.query("SELECT slot_id FROM swagat_appointments WHERE status <> 'CANCELLED'");
-      const occupied = new Set(rows.map(row => row.slot_id));
+      const occupied = new Set([...rows,...reserved].map(row => row.slot_id));
       return slots.filter(slot => slot.doctorId === resourceExternalId && slot.startsAt.slice(0, 10) === date).map(slot => ({
         externalId: slot.slotId, resourceExternalId, startsAt: slot.startsAt, endsAt: slot.endsAt,
         capacity: 1, status: occupied.has(slot.slotId) ? 'booked' : slotEligibility(slot, clock()),
@@ -77,6 +84,9 @@ export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.n
       };
       if (!await adapter.getPatient(request.patientExternalId, db)) return finish(rejected('PATIENT_UNAVAILABLE', 'Patient unavailable.'));
       const ids = request.items.map(item => item.slotExternalId);
+      const {rows:locked}=await db.query('SELECT slot_id,allocation_status FROM swagat_slots WHERE slot_id=ANY($1::text[]) ORDER BY slot_id FOR UPDATE',[ids]);
+      if(locked.length!==ids.length||locked.some(row=>row.allocation_status!=='available'))return finish(rejected('SLOT_UNAVAILABLE','This slot is allocated or blocked. Choose another.'));
+      if(await patientAllocationConflict(db,request.patientExternalId,request.items,slots))return finish(rejected('PATIENT_OVERLAP','The patient has an overlapping external allocation.'));
       if (new Set(ids).size !== ids.length || request.items.some(item => {
         const slot = byId.get(item.slotExternalId);
         return slotEligibility(slot, clock()) !== 'available' || !item.resourceExternalIds?.includes(slot.doctorId) || item.serviceExternalId !== (slot.serviceId ?? 'consultation') ||
