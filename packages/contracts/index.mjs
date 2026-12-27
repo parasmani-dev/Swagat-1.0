@@ -1,5 +1,6 @@
 const string = { type: 'string', minLength: 1 };
 const id = { type: 'string', pattern: '^[0-9]+$' };
+const voicePin = { type: 'string', maxLength: 6, pattern: '^[0-9]{6}$' };
 const date = { type: 'string', format: 'date' };
 const timestamp = { type: 'string', format: 'date-time' };
 const boolean = { type: 'boolean' };
@@ -22,9 +23,9 @@ export const schemas = {
   Challenge: object({ challengeId: string }),
   Verification: object({ challengeId: string, code: { type: 'string', pattern: '^[0-9]{6}$' } }),
   PatientSession: object({ patientId: id, accessToken: string }),
-  VoicePin: object({ patientId: id, pin: { type: 'string', pattern: '^[0-9]{6,12}$' } }),
+  VoicePin: object({ patientId: id, pin: voicePin }),
   VoiceCall: object({ callId: string }),
-  VoiceVerification: object({ callId: string, patientId: id, pin: { type: 'string', pattern: '^[0-9]{6,12}$' } }),
+  VoiceVerification: object({ callId: string, patientId: id, pin: voicePin }),
   VoiceAcknowledgement: object({ ok: { const: true } }),
   Department: object({ departmentId: string, name: string }),
   EmergencyDirectory: object({ location: string, operatingHours: string, onDuty: { type: 'array', items: string } }),

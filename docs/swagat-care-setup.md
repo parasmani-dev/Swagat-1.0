@@ -82,7 +82,7 @@ Rollback a sheet allocation by downloading the current CSV, reverting the alloca
 
 Start the PostgreSQL-backed Care API and configure both voice entry points with the same server-side `SWAGAT_API_URL` and `SWAGAT_SERVICE_TOKEN`. Use a private service token for browser PIN verification. The fixture's mock service token cannot create or verify voice calls.
 
-Reception must verify the patient's identity in person before enrolling or resetting a PIN. An authorized reception operator can then submit the patient ID and their privately chosen 6–12 digit PIN to `POST /v1/staff/voice-pin` using the separately configured `SWAGAT_PIN_RECEPTION_TOKEN`. Keep it server-side and distinct from the agent and demo staff credentials. Use a trusted API client without request-body logging or shell history. No PIN is seeded for patients 200001–200006.
+Reception must verify the patient's identity in person before enrolling or resetting a PIN. An authorized reception operator can then submit the patient ID and their privately chosen six-digit PIN to `POST /v1/staff/voice-pin` using the separately configured `SWAGAT_PIN_RECEPTION_TOKEN`. Keep it server-side and distinct from the agent and demo staff credentials. Use a trusted API client without request-body logging or shell history. No PIN is seeded for patients 200001–200006.
 
 The browser pauses its microphone during masked input. Voice call tokens expire after 900 seconds by default and require the API-issued call context. Failed PIN attempts are counted per enrolled patient, with a default limit of five and a ten-minute cooldown. The portal continues using its own challenge and confirmation flow.
 

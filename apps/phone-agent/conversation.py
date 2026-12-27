@@ -280,8 +280,8 @@ class Conversation:
 
     async def verify_private_pin(self, pin):
         async with self.lock:
-            if self.closed or self.state != 'pin' or not re.fullmatch(r'[0-9]{6,12}', pin):
-                return 'Enter your private PIN using the keypad.'
+            if self.closed or self.state != 'pin' or not re.fullmatch(r'[0-9]{6}', pin):
+                return 'Enter your six-digit private PIN using the keypad.'
             try:
                 if not self.voice_call:
                     result = await self.api.request('/voice/calls', token=self.api.service_token)

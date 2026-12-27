@@ -5156,7 +5156,8 @@
           },
           "pin": {
             "type": "string",
-            "pattern": "^[0-9]{6,12}$"
+            "maxLength": 6,
+            "pattern": "^[0-9]{6}$"
           }
         }
       },
@@ -5192,7 +5193,8 @@
           },
           "pin": {
             "type": "string",
-            "pattern": "^[0-9]{6,12}$"
+            "maxLength": 6,
+            "pattern": "^[0-9]{6}$"
           }
         }
       },
