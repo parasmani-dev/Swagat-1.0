@@ -310,13 +310,17 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as stub:
                 return await turn(stub, *args)
 
-        with patch("realtime_directory.turn", simulated_turn), patch("realtime_directory.synthesize", render):
+        # Exercise the websocket and handoff without depending on Windows speech synthesis.
+        def confidence(audio):
+            return 1.0 if any(audio) else 0.0
+
+        with patch("realtime_directory.turn", simulated_turn), patch("realtime_directory.synthesize", render), \
+                patch.object(phone.SileroVADAnalyzer, "voice_confidence", side_effect=confidence):
             await self.start(voice_keys=("test", "test"), api_port=port, demo_booking=True, patient_pin=True)
             async with connect(f"ws://{self.origin}{ROUTE}") as ws:
                 await self.begin(ws, "urgent", "")
                 await self.media(ws, "urgent")
-                from demo_booking import speak
-                pcm = await asyncio.to_thread(speak, "This is an emergency.")
+                pcm = b"\x00\x40\x00\xc0" * 4000
                 pcm += bytes(24000)
                 for index in range(0, len(pcm), 320):
                     payload = base64.b64encode(pcm[index:index + 320]).decode()
