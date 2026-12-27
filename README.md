@@ -38,20 +38,17 @@ npm run dev:phone
 
 Twilio reads a fixed greeting for this first test. It hangs up after speaking. The API and web app can stay closed.
 
-### Exotel patient booking demo
+### Synthetic Exotel PIN booking
 
-Use synthetic patient details and a private local PostgreSQL database. This opt-in demo uses a separate patient PIN store from browser voice. It trusts the incoming caller number for new registration and uses mock staff access. It is unsuitable for real patient records.
+Run `uv run --script tests/exotel_smoke.py` with `TEST_DATABASE_URL` pointing to a disposable PostgreSQL database. The synthetic Care test uses an isolated schema, scripted speech and model responses, and private keypad input. Use fictional data only. The CLI and PowerShell launcher block live PIN booking.
 
-1. Follow the Exotel handset setup below for the temporary audio files, route token and tunnel. Use a verified test number. Disable recording and tunnel inspection. Expose only the phone port. The PIN path uses Sarvam for speech and OpenAI Responses with `gpt-4.1-mini` for conversational requests.
-2. Set `DATABASE_URL` to the local database, `SWAGAT_PATIENT_PIN=1`, `SWAGAT_HOSPITAL_DATASET=care` and `MOCK_API_PORT=4105`. Run `npm run dev`. Check that `/health` reports PostgreSQL and patient PIN mode. Use a fresh schema for the demo.
-3. In another terminal set `MOCK_API_PORT=4105`, `WEB_PORT=4178` and `SWAGAT_ENABLE_MOCK_STAFF=1`. Run `npm run dev:web`. Open [patient sign-in](http://127.0.0.1:4178/pin) or [demo reception](http://127.0.0.1:4178/staff).
-4. In PowerShell run `.\apps\phone-agent\start-booking.ps1 -PatientPin -ApiPort 4105 -PhonePort 5004`. Enter the two keys at the masked prompts. The launcher uses cached uv dependencies. Point the tunnel at 5004 and use the same private route token in the Voicebot and handoff URLs.
-5. Say “I'm a new patient”, provide fictional details and confirm. Write down the ID. Enter a six-digit PIN followed by # twice, waiting for each prompt. Choose a department, ask for the earliest availability, choose a time and confirm the readback. Returning callers enter ID and PIN separately, each followed by #. Use the dashboard to verify the booking. To cancel, ask for cancellation and confirm the exact appointment. Check dashboard status again.
-6. To test locally, run `npm test` with `TEST_DATABASE_URL` pointing to a disposable PostgreSQL database and `uv run --script tests/exotel_smoke.py`. The speech and model calls are simulated in tests.
+Reception verifies identity through the audited endpoints described in [Care setup](docs/swagat-care-setup.md). The portal and voice channels share the migration 011 verifier. Migration 015 stores only temporary enrollment grants for new registrations. The agent opens a call, verifies the ID and PIN, and sends the scoped token and call ID with patient requests. The caller must confirm the readback before the scheduling API writes a reservation. Disconnect closes the call. Reset revokes existing sessions across channels.
 
-The Care roster has finite dates. Use dates returned by the API. Scan linking requires an existing diagnostic order. Emergency handoff requires a configured nurse route and a spoken fallback for unanswered transfers. Verify that flow independently before any emergency demo.
+Real DTMF privacy, live STT/TTS, provider timeouts and telephone transfer remain pending. Staff acceptance records a case decision. A connected phone call requires separate provider evidence.
 
 ### Run the Exotel handset demo
+
+The optional non-PIN booking launcher requires the Care mock API with `SWAGAT_DEMO_CALLERS=1` and explicit mappings from test telephone numbers to fictional Care patients. The launcher prompts for these mappings.
 
 **Local demo only.** Exotel help requests create synthetic cases in the mock API using `mock-service`. The supervisor and triage pages use `mock-supervisor` and `mock-triage` on the server. Use test callers and synthetic data. Before any non-local deployment, connect both desks to Swagat’s existing staff authentication and role authorization flow. Expose only the phone-agent port through the tunnel.
 

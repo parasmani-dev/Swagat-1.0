@@ -1,6 +1,8 @@
 """Call-local keypad authentication. Never forward digits to speech services."""
 
 import json
+import os
+import threading
 import re
 from datetime import date, datetime
 from urllib.error import HTTPError
@@ -12,6 +14,11 @@ from demo_booking import DemoBooking
 class PatientKeypad:
     def __init__(self, port, caller):
         self.port = port
+        self.call_id = None
+        self.closed = False
+        self.lock = threading.Lock()
+        self.service = {"Content-Type": "application/json",
+                        "Authorization": "Bearer " + os.environ.get("SWAGAT_SERVICE_TOKEN", "mock-service")}
         self.mobile = "+" + caller if caller != "unknown" else None
         self.patient_id = ""
         self.digits = ""
@@ -19,6 +26,30 @@ class PatientKeypad:
         self.enrolling = False
         self.booking = None
         self.registration = None
+
+    @property
+    def private_entry(self):
+        return bool(self.digits or self.first_pin or (self.patient_id and not self.booking))
+
+    def post(self, path, body):
+        request = Request(f"http://127.0.0.1:{self.port}{path}", json.dumps(body).encode(), self.service)
+        with urlopen(request, timeout=5) as response:
+            return json.load(response)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.clear_session()
+
+    def clear_session(self):
+        self.digits = ""
+        self.first_pin = None
+        self.patient_id = ""
+        self.registration = None
+        self.booking = None
+        if self.call_id:
+            self.post("/v1/voice/end", {"callId": self.call_id})
+            self.call_id = None
 
     def register(self, transcript):
         """Collect registration details locally, outside the booking model."""
@@ -70,12 +101,8 @@ class PatientKeypad:
         if command not in ("yes", "yes please", "yes, please", "yes confirm", "yes, confirm", "confirm", "yes, that is correct", "yes that is correct", "yes, register me", "yes register me", "yeah"):
             return "Say yes to register, no to start again, or stop to cancel."
         self.registration = None
-        request = Request(f"http://127.0.0.1:{self.port}/internal/phone/register",
-                          json.dumps({**details, "mobile": self.mobile}).encode(),
-                          {"Content-Type": "application/json", "Authorization": "Bearer mock-service"})
         try:
-            with urlopen(request, timeout=5) as response:
-                self.patient_id = json.load(response)["patientId"]
+            self.patient_id = self.post("/internal/phone/register", {**details, "mobile": self.mobile})["patientId"]
         except HTTPError as error:
             error.close()
             if error.code == 409:
@@ -90,8 +117,12 @@ class PatientKeypad:
                 "Use your keypad to choose a six digit PIN, then press hash. Do not say it aloud.")
 
     def press(self, digit):
+        with self.lock:
+            return self.handle_digit(digit)
+
+    def handle_digit(self, digit):
         self.registration = None
-        if self.booking:
+        if self.closed or self.booking:
             return ""
         if digit == "*":
             self.enrolling = True
@@ -120,26 +151,28 @@ class PatientKeypad:
             self.first_pin = None
             return "The PINs did not match. Choose a six digit PIN followed by hash."
         self.first_pin = None
-        path = "/internal/phone/enroll" if self.enrolling else "/v1/verification/pin"
-        headers = {"Content-Type": "application/json"}
-        body = {"patientId": self.patient_id, "pin": value}
-        if self.enrolling:
-            headers["Authorization"] = "Bearer mock-service"
-            body["mobile"] = self.mobile
-        request = Request(f"http://127.0.0.1:{self.port}{path}", json.dumps(body).encode(), headers)
         try:
-            with urlopen(request, timeout=5) as response:
-                session = json.load(response)
+            if not self.call_id:
+                self.call_id = self.post("/v1/voice/calls", {})["callId"]
+            body = {"callId": self.call_id, "patientId": self.patient_id, "pin": value}
+            if self.enrolling:
+                session = self.post("/internal/phone/enroll", {**body, "mobile": self.mobile})
+            else:
+                session = self.post("/v1/voice/verify", body)
         except HTTPError as error:
             error.close()
             self.patient_id = ""
             if error.code == 429:
                 return "Too many attempts. Please contact reception."
             return "Verification failed. Check your patient ID and PIN or contact reception."
+        except (OSError, ValueError, KeyError):
+            self.patient_id = ""
+            return "Verification unavailable. Please contact reception."
         if session["patientId"] != self.patient_id:
             raise ValueError("Unexpected patient session")
         self.booking = DemoBooking(self.port)
         self.booking.confirm_cancellation = True
+        self.booking.headers["X-Swagat-Voice-Call"] = self.call_id
         self.booking.headers["Authorization"] = "Bearer " + session["accessToken"]
         if self.enrolling:
             spoken_id = " ".join(self.patient_id)

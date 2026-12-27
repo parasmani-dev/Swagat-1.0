@@ -7,7 +7,9 @@
 
 import asyncio
 import base64
+import csv
 import json
+import io
 import os
 import socket
 import subprocess
@@ -43,7 +45,7 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(listener.close)
         self.origin = f"127.0.0.1:{listener.getsockname()[1]}"
         app = phone.create_app(
-            GREETING, ROUTE.rsplit("/", 1)[1], enable_handoff=True,
+            GREETING, ROUTE.rsplit("/", 1)[1], enable_handoff=True, synthetic=True,
             outcome_token="synthetic-outcome-token", **settings,
         )
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
@@ -118,11 +120,209 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(api.terminate)
         return int(api.stdout.readline())
 
+    @unittest.skipUnless(os.getenv("TEST_DATABASE_URL"), "Requires disposable PostgreSQL")
+    async def test_synthetic_care_pin_booking_postgres(self):
+        import httpx
+        from patient_pin import PatientKeypad
+        from realtime_directory import turn
+
+        service, reception = "synthetic-agent", "synthetic-reception"
+        self.enterContext(patch.dict(os.environ, {"SWAGAT_SERVICE_TOKEN": service}))
+        root = Path(__file__).resolve().parents[1]
+        # Own a random schema until stdin closes, even if a Python assertion fails.
+        script = """
+        import {postgresEnvironment} from './tests/support/postgres-environment.mjs';
+        const cleanup = [];
+        const {start} = await postgresEnvironment({after: fn => cleanup.push(fn)});
+        try {
+          const {origin} = await start({patientPin:true, receptionPinToken:'synthetic-reception',
+            clock: () => Date.parse('2026-12-27T00:00:00Z')});
+          console.log(origin);
+          for await (const chunk of process.stdin) {}
+        } finally {
+          for (const fn of cleanup.reverse()) await fn();
+        }
+        """
+        api = subprocess.Popen(["node", "--input-type=module", "-e", script], cwd=root,
+                               env={**os.environ, "SWAGAT_HOSPITAL_DATASET": "care"},
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        logs = io.StringIO()
+        sink = logger.add(logs, level="DEBUG")
+        self.addCleanup(logger.remove, sink)
+        pin = "817426"
+        history, captured, prompts = [], [], []
+        try:
+            origin = (await asyncio.to_thread(api.stdout.readline)).decode().strip()
+            self.assertTrue(origin.startswith("http://127.0.0.1:"))
+            port = int(origin.rsplit(":", 1)[1])
+            async with httpx.AsyncClient(base_url=origin + "/v1", trust_env=False) as client:
+                async def post(path, body, token):
+                    headers = {"Authorization": "Bearer " + token} if token else {}
+                    response = await client.post(path, json=body, headers=headers)
+                    captured.append(response.text)
+                    return response
+
+                async def enroll(patient, date):
+                    grant = await post("/staff/voice-pin/verify-identity", {
+                        "patientId": patient, "dateOfBirth": date, "identityCheck": "IN_PERSON_PHOTO_ID"
+                    }, reception)
+                    self.assertEqual(grant.status_code, 200)
+                    result = await post("/staff/voice-pin", {**grant.json(), "patientId": patient, "pin": pin}, reception)
+                    self.assertEqual(result.status_code, 200)
+
+                async def private_call(patient):
+                    keypad = PatientKeypad(port, "unknown")
+                    for digit in patient + "#" + pin + "#":
+                        prompts.append(await asyncio.to_thread(keypad.press, digit))
+                    self.assertIsNotNone(keypad.booking)
+                    return keypad
+
+                await enroll("200001", "1990-02-15")
+                await enroll("200002", "1991-02-15")
+                agents = []
+                private_pcm = pin.encode() * 100
+                original = phone.VoiceDirectory
+
+                def capture_agent(*args):
+                    agent = original(*args)
+                    agents.append(agent)
+                    return agent
+
+                async def render_keypad(client, key, text):
+                    prompts.append(text)
+                    return FALLBACK
+
+                with patch.object(phone, "VoiceDirectory", capture_agent), patch(
+                        "realtime_directory.synthesize", render_keypad):
+                    await self.start(voice_keys=("test", "test"), api_port=port,
+                                     demo_booking=True, patient_pin=True)
+                    ws = await connect("ws://" + self.origin + ROUTE)
+                    self.addAsyncCleanup(ws.close)
+                    await self.begin(ws, "care-pin")
+                    await self.media(ws, "care-pin")
+                    for value in ("200001", pin):
+                        if value == pin:
+                            self.assertTrue(agents[0].keypad.private_entry)
+                            await ws.send(json.dumps({"event": "media", "media": {
+                                "payload": base64.b64encode(private_pcm).decode()}}))
+                        for digit in value + "#":
+                            await ws.send(json.dumps({"event": "dtmf", "dtmf": {"digit": digit}}))
+                        self.assertEqual(await self.media(ws, "care-pin"), FALLBACK)
+                first = agents[0].keypad
+                self.assertIsNotNone(first.booking)
+                self.assertFalse(agents[0].audio)
+                rival = await private_call("200002")
+                booking = first.booking
+                self.assertEqual((await client.get("/appointments", headers={
+                    "Authorization": booking.headers["Authorization"]})).status_code, 403)
+                departments = await asyncio.to_thread(booking.request, "directory/departments")
+                doctors = await asyncio.to_thread(booking.request, "directory/doctors")
+                slots = await asyncio.to_thread(booking.request, "slots")
+                with (root / "fixtures/doctor-availability.csv").open(encoding="utf-8") as source:
+                    roster = {row["slot_id"]: row for row in csv.DictReader(source)}
+                self.assertTrue(all(roster[s["slotId"]]["doctor_id"] == s["doctorId"] for s in slots))
+                self.assertTrue(any(s["startsAt"].startswith("2027-01-13T00:") for s in slots))
+                slot = next(s for s in slots if "emergency" not in roster[s["slotId"]]["department_slug"])
+                doctor = next(d for d in doctors if d["doctorId"] == slot["doctorId"])
+                department = next(d for d in departments if d["departmentId"] == doctor["departmentId"])
+                transcript = ""
+
+                async def speech(request):
+                    captured.append(request.content)
+                    if request.url.path == "/speech-to-text":
+                        captured.append(transcript)
+                        return httpx.Response(200, json={"transcript": transcript, "language_code": "en-IN"})
+                    return httpx.Response(200, json={"output": [{"type": "message", "content": [
+                        {"type": "output_text", "text": "Welcome."}]}]})
+
+                async def render(client, key, text, language="en-IN"):
+                    prompts.append(text)
+                    return FALLBACK
+
+                async with httpx.AsyncClient(transport=httpx.MockTransport(speech)) as voice:
+                    async def say(text):
+                        nonlocal transcript
+                        transcript = text
+                        await turn(voice, "test", "test", port, history, GREETING, booking,
+                                   pin_mode=True, keypad=first)
+                        return prompts[-1]
+
+                    with patch("realtime_directory.synthesize", render):
+                        await say("Hello")
+                        await say("I want " + department["name"])
+                        await say("earliest available")
+                        self.assertIn("Say yes", await say("first"))
+                        selected = booking.selected
+                        self.assertIn(selected, roster)
+                        self.assertEqual(await asyncio.to_thread(booking.request, "appointments"), [])
+                        self.assertEqual(await say("yes"), "Your appointment is booked.")
+                body = {"slotId": selected, "confirmedByPatient": True}
+                retry = await asyncio.to_thread(booking.request, "appointments", body)
+                rows = await asyncio.to_thread(booking.request, "appointments")
+                self.assertEqual([row["appointmentId"] for row in rows], [retry["appointmentId"]])
+                self.assertEqual(retry["slotId"], selected)
+                self.assertEqual(retry["patientId"], "200001")
+                self.assertTrue(any(b"input" in payload for payload in captured if isinstance(payload, bytes)))
+                self.assertTrue(any(b"RIFF" in payload for payload in captured if isinstance(payload, bytes)))
+                conflict = await client.post("/appointments", headers={**rival.booking.headers,
+                    "Idempotency-Key": "stale-offer"}, json=body)
+                self.assertEqual(conflict.status_code, 409)
+                fresh = next(s["slotId"] for s in slots if s["slotId"] != selected and
+                             "emergency" not in roster[s["slotId"]]["department_slug"])
+                race = await asyncio.gather(*(client.post("/appointments", headers={
+                    **call.booking.headers, "Idempotency-Key": "race"}, json={**body, "slotId": fresh})
+                    for call in (first, rival)))
+                self.assertEqual(sorted(r.status_code for r in race), [201, 409])
+                old_headers = booking.headers.copy()
+                await ws.close()
+                async with asyncio.timeout(5):
+                    while (await client.get("/appointments", headers=old_headers)).status_code != 403:
+                        await asyncio.sleep(0.02)
+                new_call = (await post("/voice/calls", {}, service)).json()
+                self.assertEqual((await client.get("/appointments", headers={
+                    **old_headers, "X-Swagat-Voice-Call": new_call["callId"]})).status_code, 403)
+                self.assertEqual((await post("/voice/verify", {**new_call, "patientId": "200001",
+                    "pin": "000000"}, service)).status_code, 401)
+                verified = await post("/voice/verify", {**new_call, "patientId": "200001", "pin": pin}, service)
+                self.assertEqual(verified.status_code, 200)
+                portal = await post("/verification/pin", {"patientId": "200001", "pin": pin}, "")
+                self.assertEqual(portal.status_code, 200)
+                await enroll("200001", "1990-02-15")
+                self.assertEqual((await client.get("/appointments", headers={
+                    "Authorization": "Bearer " + portal.json()["accessToken"]})).status_code, 403)
+                self.assertEqual((await client.get("/appointments", headers={
+                    "Authorization": "Bearer " + verified.json()["accessToken"],
+                    "X-Swagat-Voice-Call": new_call["callId"]})).status_code, 403)
+                await asyncio.to_thread(rival.close)
+                dashboard = await client.get("/staff/hospital", headers={"Authorization": "Bearer mock-supervisor"})
+                self.assertEqual(dashboard.status_code, 200)
+                captured.append(dashboard.text)
+                case_id = await asyncio.to_thread(phone.create_mock_case, "synthetic-emergency", "emergency", port)
+                cases = await client.get("/escalations", headers={"Authorization": "Bearer mock-supervisor"})
+                case = next(row for row in cases.json() if row["caseId"] == case_id)
+                self.assertEqual(case["priority"], "EMERGENCY")
+                self.assertIn(case["departmentId"], {row["departmentId"] for row in departments})
+                self.assertEqual(case["status"], "OPEN")
+                assigned = await post("/escalations/" + case_id + "/assign", {"assigneeId": "NUR001"}, "mock-supervisor")
+                self.assertEqual(assigned.json()["status"], "ASSIGNED")
+                accepted = await client.patch("/escalations/" + case_id, json={"status": "ACCEPTED"},
+                                              headers={"Authorization": "Bearer mock-triage"})
+                self.assertEqual(accepted.json()["status"], "ACCEPTED")
+                self.assertNotIn("transferStatus", accepted.json())
+                captured.append(cases.text)
+        finally:
+            _, errors = await asyncio.to_thread(api.communicate, timeout=10)
+        self.assertEqual(api.returncode, 0)
+        self.assertFalse(pin in str([captured, prompts, history, agents[0].history, logs.getvalue(), errors]),
+                         "Private digits were present in a captured output")
+
     async def test_new_patient_call(self):
         import httpx
         from patient_pin import PatientKeypad
         from realtime_directory import turn
 
+        self.enterContext(patch.dict(os.environ, {"SWAGAT_SERVICE_TOKEN": "synthetic-agent",
+                                                  "SWAGAT_PIN_RECEPTION_TOKEN": "synthetic-reception"}))
         port = await asyncio.to_thread(self.start_api, pin=True)
         keypad = PatientKeypad(port, "919000000009")
         history = []
@@ -203,6 +403,8 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         import httpx
         from patient_pin import PatientKeypad
 
+        self.enterContext(patch.dict(os.environ, {"SWAGAT_SERVICE_TOKEN": "synthetic-agent",
+                                                  "SWAGAT_PIN_RECEPTION_TOKEN": "synthetic-reception"}))
         port = await asyncio.to_thread(self.start_api, pin=True)
         mobile = "+919000000001"
         details = {"name": "Demo Patient", "dateOfBirth": "1990-01-01", "gender": "female", "mobile": mobile}
@@ -295,6 +497,8 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         import httpx
         from realtime_directory import turn
 
+        self.enterContext(patch.dict(os.environ, {"SWAGAT_SERVICE_TOKEN": "synthetic-agent",
+                                                  "SWAGAT_PIN_RECEPTION_TOKEN": "synthetic-reception"}))
         port = await asyncio.to_thread(self.start_api, pin=True)
         prompts = []
 
@@ -395,7 +599,7 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         import io
         from realtime_directory import turn
 
-        port = await asyncio.to_thread(self.start_api)
+        port = await asyncio.to_thread(self.start_api, callers=True)
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as audio:
             audio.setparams((1, 2, 8000, 0, "NONE", ""))
@@ -426,7 +630,7 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 self.assertEqual(await turn(client, "test", "test", port, history, GREETING), FALLBACK)
             self.assertEqual(len(history), 8)
-        booking = phone.DemoBooking(port)
+        booking = phone.DemoBooking(port, "100001")
         spoken = []
         phrases = iter(["Book the first slot", "No", "Book the first slot", "Yes", "Yes"])
 
@@ -452,7 +656,7 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken[-2:], ["Your appointment is booked."] * 2)
         records = await asyncio.to_thread(booking.request, "appointments")
         self.assertEqual([r["slotId"] for r in records if r["slotId"] == "slot-1"], ["slot-1"])
-        cancellation = phone.DemoBooking(port)
+        cancellation = phone.DemoBooking(port, "100001")
         phrases = iter(["Don't cancel my 9:00 AM appointment with Dr. Vardhan",
                         "Cancel my 9:00 AM appointment with Dr. Vardhan", "Yes"])
 
@@ -485,7 +689,7 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.media(ws, "directory"), GREETING)
 
     async def test_booking_over_exotel(self):
-        port = await asyncio.to_thread(self.start_api)
+        port = await asyncio.to_thread(self.start_api, callers=True)
         phrases = iter(["book an appointment", "first", "no", "second", "yes", "yes"])
         prompts = []
 
@@ -496,7 +700,8 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         with patch.object(phone, "KaldiRecognizer") as recognizer, patch.object(phone, "speak", render):
             recognizer.return_value.AcceptWaveform.return_value = True
             recognizer.return_value.Result.side_effect = lambda: json.dumps({"text": next(phrases)})
-            await self.start(model=object(), demo_booking=True, api_port=port)
+            await self.start(model=object(), demo_booking=True, api_port=port,
+                             demo_callers={phone.normalize_caller("+919000000001"): "100001"})
             async with connect(f"ws://{self.origin}{ROUTE}") as ws:
                 await self.begin(ws, "booking")
                 await self.media(ws, "booking")
@@ -508,11 +713,11 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.2)
         self.assertIn("09:30", prompts[3])
         self.assertEqual(prompts[-1], "Your appointment is booked.")
-        patient = phone.DemoBooking(port)
+        patient = phone.DemoBooking(port, "100001")
         patient.respond("appointment")
         records = patient.request("appointments")
         self.assertEqual([record["slotId"] for record in records], ["slot-2"])
-        other = phone.DemoBooking(port)
+        other = phone.DemoBooking(port, "100001")
         other.respond("appointment")
         patient.respond("first")
         other.respond("first")

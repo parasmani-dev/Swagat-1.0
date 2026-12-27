@@ -23,8 +23,8 @@ export function createWebServer({ supervisorApi, triageApi, listUnansweredTransf
     if (patientBaseUrl && request.method === 'GET' && pathname === '/patient-mode') {
       try {
         const health = await fetch(new URL('/health', patientBaseUrl), { signal: AbortSignal.timeout(3000) });
-        const { patientPin, mode } = await health.json();
-        return response.writeHead(200, jsonHeaders).end(JSON.stringify({ patientPin: !!patientPin, diagnostics: mode === 'postgres' }));
+        const { patientPin, mode, profile } = await health.json();
+        return response.writeHead(200, jsonHeaders).end(JSON.stringify({ patientPin: !!patientPin, ...(profile && { profile }), diagnostics: mode === 'postgres' }));
       } catch {
         return response.writeHead(502, jsonHeaders).end(JSON.stringify({ message: 'Hospital API unavailable.' }));
       }

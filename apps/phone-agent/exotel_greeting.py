@@ -123,7 +123,8 @@ def create_mock_case(call_id: str, phrase: str, api_port: int) -> str:
     base_url = os.environ.get("SWAGAT_API_URL", f"http://127.0.0.1:{api_port}/v1").rstrip("/")
     with urlopen(base_url + "/directory/departments", timeout=3) as response:
         departments = json.load(response)
-    primary = next((row for row in departments if row["departmentId"] in {"general-medicine", "general"}), None)
+    primary = next((row for row in departments if phrase == "emergency"
+                    and "emergency" in row["name"].lower()), None)
     body = json.dumps({
         "callId": call_id,
         "priority": "EMERGENCY" if phrase == "emergency" else "ROUTINE",
@@ -172,7 +173,10 @@ def create_app(
     voice_keys: tuple[str, str] | None = None,
     demo_callers: dict[str, str] | None = None,
     patient_pin: bool = False,
+    synthetic: bool = False,
 ) -> FastAPI:
+    if patient_pin and not synthetic:
+        raise ValueError("PIN booking requires synthetic telephony.")
     if patient_pin and (not voice_keys or not demo_booking or demo_callers is not None):
         raise ValueError("PIN mode requires Sarvam booking without a caller map.")
     app = FastAPI()
@@ -222,7 +226,7 @@ def create_app(
             return
         caller = normalize_caller(call.from_number) or "unknown"
         patient_id = demo_callers.get(caller) if demo_callers is not None else None
-        can_book = demo_booking and not patient_pin and (demo_callers is None or patient_id is not None)
+        can_book = demo_booking and (patient_pin or patient_id is not None)
         limited = False
         if rate_limit_audio is not None:
             now = monotonic()
@@ -299,6 +303,7 @@ def create_app(
                 serializer=ExotelFrameSerializer(stream_sid=call.stream_id),
             ),
         )
+        keypad = None
         processors = [transport.input()]
         if not limited:
             processors.extend([VADProcessor(vad_analyzer=SileroVADAnalyzer()), InterruptOnSpeech()])
@@ -306,7 +311,7 @@ def create_app(
                 keypad = PatientKeypad(api_port, caller) if patient_pin else None
                 processors.append(VoiceDirectory(*voice_keys, api_port, can_book,
                                                  submit_case if enable_handoff else None, patient_id, keypad,
-                                                 emergency if enable_handoff and patient_pin else None))
+                                                 emergency if enable_handoff else None))
             elif model is not None:
                 booking = DemoBooking(api_port, patient_id) if can_book else None
                 processors.append(PhoneConversation(model, submit_case, booking))
@@ -340,6 +345,11 @@ def create_app(
         try:
             await runner.run()
         finally:
+            if keypad:
+                try:
+                    await asyncio.to_thread(keypad.close)
+                except OSError:
+                    logger.warning("Call session cleanup failed. Session expiry applies.")
             if transfer_task is not None:
                 transfer_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -357,8 +367,10 @@ if __name__ == "__main__":
     parser.add_argument("--demo-booking", action="store_true", help="Enable synthetic booking with Windows speech synthesis")
     parser.add_argument("--rate-limit-audio", help="Path to the WAV played when a caller exceeds five calls per minute")
     parser.add_argument("--sarvam", action="store_true", help="Sarvam and OpenAI hospital conversation")
-    parser.add_argument("--patient-pin", action="store_true", help="Use the local patient PIN demo")
+    parser.add_argument("--patient-pin", action="store_true", help="Reserved for synthetic protocol tests")
     options = parser.parse_args()
+    if options.patient_pin:
+        parser.error("PIN booking is restricted to synthetic tests pending live privacy and provider validation.")
     demo_callers = None
     if os.getenv("SWAGAT_DEMO_CALLER_MAP") is not None:
         try:
@@ -376,6 +388,14 @@ if __name__ == "__main__":
     route_token = os.environ.get("EXOTEL_GREETING_ROUTE_TOKEN", "")
     if len(route_token) < 24 or not route_token.isascii() or not route_token.isalnum():
         parser.error("Set EXOTEL_GREETING_ROUTE_TOKEN to a random alphanumeric value of at least 24 characters.")
+    if options.demo_booking:
+        if not demo_callers:
+            parser.error("Set SWAGAT_DEMO_CALLER_MAP for synthetic caller sessions.")
+        port = int(os.environ.get("MOCK_API_PORT", "4100"))
+        with urlopen(f"http://127.0.0.1:{port}/health", timeout=4) as response:
+            health = json.load(response)
+        if health.get("profile") != "care" or health.get("patientPin") or health.get("mode") != "mock":
+            parser.error("Handset booking demos require the Care mock API with PIN booking disabled.")
     SetLogLevel(-1)
     model = Model(model_path=options.vosk_model) if options.vosk_model else None
     uvicorn.run(
@@ -385,7 +405,6 @@ if __name__ == "__main__":
             enable_handoff=options.handoff,
             demo_booking=options.demo_booking,
             demo_callers=demo_callers,
-            patient_pin=options.patient_pin,
             voice_keys=(key, sarvam) if options.sarvam else None,
             outcome_token=os.environ.get("SWAGAT_TRANSFER_OUTCOME_TOKEN", ""),
             rate_limit_audio=load_greeting(options.rate_limit_audio) if options.rate_limit_audio else None,

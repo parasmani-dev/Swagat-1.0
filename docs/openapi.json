@@ -6261,6 +6261,12 @@
               "EMERGENCY"
             ]
           },
+          "departmentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "callId": {
             "type": "string",
             "minLength": 1

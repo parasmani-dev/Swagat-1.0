@@ -9,8 +9,10 @@ if (!isTriage) {
   const registration = document.querySelector('#registration');
   const setup = document.querySelector('#pin-setup');
   fetch('/patient-mode').then(response => response.json()).then(mode => {
-    registration.hidden = !mode.patientPin;
-    setup.hidden = !mode.patientPin;
+    const care = mode.profile === 'care';
+    registration.hidden = !mode.patientPin || care;
+    setup.hidden = !mode.patientPin || care;
+    document.querySelector('#care-pin-help').hidden = !mode.patientPin || !care;
     document.querySelector('#id-recovery').hidden = !mode.patientPin;
   }).catch(() => { registration.hidden = true; });
   function connectForm(form, result, path) {
@@ -56,6 +58,8 @@ async function loadCases(message = '') {
       summary.textContent = item.summary;
       const details = document.createElement('p');
       details.textContent = item.status + ' · ' + item.priority + ' · Call ' + item.callId;
+      if (item.departmentId) details.textContent += ' · Department ' + item.departmentId;
+      if (item.status === 'ACCEPTED') details.textContent += ' · Staff accepted the case. Telephone connection unverified.';
       if (item.assigneeId) details.textContent += ' · Assigned to ' + item.assigneeId;
       if (item.transferStatus === 'NO_ANSWER') details.textContent += ' · Transfer: No answer';
       card.append(summary, details);

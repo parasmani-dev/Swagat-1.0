@@ -57,6 +57,8 @@ def lookup(port, name, args):
         return {"error": "Unsupported operation"}
     department = args.get("departmentId")
     doctors = get("directory/doctors", **({"departmentId": department} if department else {}))
+    if name == "availability":
+        doctors = [doctor for doctor in doctors if "emergency" not in doctor["departmentId"]]
     if name == "directory":
         departments = get("directory/departments")
         return {"departments": [d for d in departments if not department or d["departmentId"] == department],
@@ -125,7 +127,7 @@ def normalize_booking(text):
     text = text.replace("twenty eighth", "28").replace("twenty-eighth", "28").replace("twenty eight", "28")
     text = text.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
     for hindi, english in {
-        "डॉक्टर": "doctor", "डॉ.": "doctor", "अनन्या": "ananya", "शर्मा": "sharma",
+        "डॉक्टर": "doctor", "डॉ.": "doctor",
         "दिसंबर": "december", "दिसम्बर": "december", "जनवरी": "january",
         "अपॉइंटमेंट": "appointment", "बुक": "book", "तारीख": "date",
         "सुबह": "morning", "दोपहर": "afternoon", "शाम": "evening",
@@ -206,7 +208,7 @@ def directory_answer(port, command, booking):
         booking.offered = []
     if not selected and booking:
         selected = booking.department
-    people = data["doctors"]
+    people = [d for d in data["doctors"] if "emergency" not in d["departmentId"]]
     names = [d for d in people if re.search(r"\b" + re.escape(re.sub(r"^dr\.?\s+", "", d["name"].lower())) + r"\b", text)]
     if len(names) == 1:
         people = names
@@ -254,9 +256,9 @@ def consultation_request(booking, command):
         if index < len(choices):
             return propose(booking, choices[index]["slotId"])
         return "Please choose one of the times I offered."
-    if not booking.doctor and not re.search(r"\b(?:book|appointment|consultation|available|availability|doctor|dr|schedule|medicine|cardiology)\b", text) and not booking.awaiting_doctor:
+    if not booking.doctor and not re.search(r"\b(?:book|appointment|consultation|available|availability|doctor|dr|schedule)\b", text) and not booking.awaiting_doctor:
         return None
-    doctors = booking.request("directory/doctors")
+    doctors = [d for d in booking.request("directory/doctors") if "emergency" not in d["departmentId"]]
     departments = booking.request("directory/departments")
     matches = [d for d in departments if d["name"].lower() in text]
     if matches:
@@ -328,6 +330,8 @@ def propose(booking, slot_id):
     if not slot:
         return "That time is unavailable. Please choose another time."
     doctor = next(d for d in booking.request("directory/doctors") if d["doctorId"] == slot["doctorId"])
+    if "emergency" in doctor["departmentId"]:
+        return "Emergency shifts cannot be booked. Please ask for urgent assistance."
     department = next(d for d in booking.request("directory/departments")
                       if d["departmentId"] == doctor["departmentId"])
     start = datetime.fromisoformat(slot["startsAt"])
@@ -573,11 +577,14 @@ async def turn(client, sarvam, key, port, history, pcm, booking=None, request_he
             and re.search(r"\b(?:emergency|ambulance|cannot breathe|can.t breathe|not breathing|unconscious)\b", command)):
         if keypad:
             keypad.registration = None
+            keypad.closed = True
         if booking:
             booking.selected = booking.cancellation = booking.diagnostic = None
         if emergency:
             await emergency()
         return await synthesize(client, sarvam, "If someone is in immediate danger, call one one two now. Do not wait for a nurse.")
+    if keypad and re.search(r"\d(?:[ -]*\d){5}", transcript):
+        return await synthesize(client, sarvam, "Please use the keypad for private details.")
     if keypad and not booking:
         if keypad.registration is not None or (not keypad.patient_id and re.search(
                 r"\b(?:new patient|register|registration|first visit|first time)\b", command)):
@@ -669,7 +676,7 @@ class VoiceDirectory(FrameProcessor):
         self.key = key
         self.sarvam = sarvam
         self.port = port
-        self.booking = DemoBooking(port, patient_id) if demo_booking else None
+        self.booking = DemoBooking(port, patient_id) if demo_booking and keypad is None else None
         self.request_help = request_help
         self.keypad = keypad
         self.emergency = emergency
@@ -696,6 +703,11 @@ class VoiceDirectory(FrameProcessor):
             if reply:
                 self.pending = self.create_task(self.prompt(reply))
             return
+        if self.keypad and self.keypad.private_entry:
+            if isinstance(frame, (InputAudioRawFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame)):
+                self.audio.clear()
+                self.speaking = False
+                return
         await self.push_frame(frame, direction)
         if isinstance(frame, VADUserStartedSpeakingFrame):
             if self.pending:

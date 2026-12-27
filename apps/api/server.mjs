@@ -55,8 +55,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   ));
   const challenges = new Map();
   const sessions = new Map();
-  const pins = new Map();
-  const attempts = new Map();
+  const enrollmentGrants = new Map();
   const voicePins = new Map();
   const pinEnrollmentAudit = new Map();
   let pinIdentityFailures = [];
@@ -65,7 +64,6 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   const voiceTokens = new Map();
   const voiceMemory = new Map();
   const cases = new Map();
-  const caseDepartments = new Map();
   const requests = new Map();
   const receipts = new Map();
   const notificationClaims = new Map();
@@ -200,11 +198,8 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       }
       grant.action = voicePins.has(body.patientId) ? 'RESET' : 'ENROLLED';
       grant.completedAt = clock();
+      resetPin(body.patientId);
       voicePins.set(body.patientId, { salt, verifier });
-      voicePinFailures.delete(body.patientId);
-      for (const [callId, call] of voiceCalls) {
-        if (call.patientId === body.patientId) closeVoiceCall(callId);
-      }
       return { ok: true };
     },
     openVoiceCall() {
@@ -218,19 +213,31 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       closeVoiceCall(body.callId);
       return { ok: true };
     },
-    async verifyVoicePin({ body }) {
-      requireVoicePinConfiguration();
-      const call = voiceCalls.get(body.callId);
+    async verifyVoicePin({ body, portal = false, enroll = false }) {
+      if (!portal) requireVoicePinConfiguration();
+      const call = portal ? { expiresAt: Infinity } : voiceCalls.get(body.callId);
       if (!call || call.expiresAt <= clock() || call.patientId) reject(401, 'PIN_VERIFICATION_FAILED', 'Private PIN verification failed.');
       if (call.verifying) reject(409, 'CALL_VERIFY_IN_PROGRESS', 'This call is already verifying a PIN.');
       call.verifying = true;
       try {
+        if (enroll) {
+          const grant = enrollmentGrants.get(body.patientId);
+          if (!grant || grant.until < Date.now() || grant.mobile !== body.mobile) {
+            reject(403, 'ENROLLMENT_UNAVAILABLE', 'Contact reception.');
+          }
+          const salt = randomBytes(16).toString('hex');
+          const verifier = await deriveScrypt(body.pin, salt, 64);
+          if (enrollmentGrants.get(body.patientId) !== grant || grant.until < Date.now() ||
+              (!portal && voiceCalls.get(body.callId) !== call)) reject(409, 'EXPIRED', 'Contact reception.');
+          resetPin(body.patientId);
+          voicePins.set(body.patientId, { salt, verifier });
+        }
         const initialFailure = voicePinFailures.get(body.patientId);
         if (initialFailure?.lockedUntil > clock()) reject(429, 'PIN_COOLDOWN', 'Try again later.');
         const pin = voicePins.get(body.patientId);
         const salt = pin?.salt ?? '00000000000000000000000000000000';
         const verifier = await deriveScrypt(body.pin, salt, 64);
-        if (voiceCalls.get(body.callId) !== call || call.expiresAt <= clock() || call.patientId) {
+        if ((!portal && voiceCalls.get(body.callId) !== call) || call.expiresAt <= clock() || call.patientId) {
           reject(401, 'PIN_VERIFICATION_FAILED', 'Private PIN verification failed.');
         }
         const latestFailure = voicePinFailures.get(body.patientId);
@@ -245,7 +252,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         const accessToken = randomBytes(32).toString('base64url');
         call.patientId = body.patientId;
         sessions.set(accessToken, body.patientId);
-        voiceTokens.set(accessToken, body.callId);
+        if (!portal) voiceTokens.set(accessToken, body.callId);
         return { accessToken, patientId: body.patientId };
       } finally {
         call.verifying = false;
@@ -337,10 +344,9 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     createEscalation({ body }) {
       const { departmentId, ...details } = body;
       if (departmentId && !departments.some(d => d.departmentId === departmentId)) reject(400, 'INVALID_DEPARTMENT', 'Choose a hospital department.');
-      const item = { ...details, caseId: randomUUID(), status: 'OPEN', assigneeId: null };
+      const item = { ...details, ...(departmentId && { departmentId }), caseId: randomUUID(), status: 'OPEN', assigneeId: null };
       if (item.browserStartedAt) item.requestedAt = new Date(clock()).toISOString();
       cases.set(item.caseId, item);
-      if (departmentId) caseDepartments.set(item.caseId, departmentId);
       return item;
     },
     endBrowserHandoff({ body }) {
@@ -364,7 +370,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     assignEscalation({ params, body }) {
       const item = find(cases, params.caseId);
       if (item.status !== 'OPEN') reject(409, 'CASE_STATE_CONFLICT', 'Assign an open case.');
-      if (!staff.some(member => member.staffId === body.assigneeId && member.role === 'triage' && member.active !== false && (!caseDepartments.has(item.caseId) || member.coverageDepartmentIds?.includes(caseDepartments.get(item.caseId))))) {
+      if (!staff.some(member => member.staffId === body.assigneeId && member.role === 'triage' && member.active !== false && (!item.departmentId || member.coverageDepartmentIds?.includes(item.departmentId)))) {
         reject(400, 'INVALID_ASSIGNEE', 'Choose a triage nurse.');
       }
       item.assigneeId = body.assigneeId;
@@ -423,45 +429,21 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     voiceCalls.delete(callId);
   }
 
-  function authorizePinSetup(patientId, mobile) {
-    pins.set(patientId, { mobile, until: Date.now() + 600000 });
-    attempts.delete(patientId);
+  function resetPin(patientId) {
+    enrollmentGrants.delete(patientId);
+    voicePins.delete(patientId);
+    voicePinFailures.delete(patientId);
+    for (const [callId, call] of voiceCalls) {
+      if (call.patientId === patientId) closeVoiceCall(callId);
+    }
     for (const [token, owner] of sessions) {
       if (owner === patientId) sessions.delete(token);
     }
   }
 
-  async function pinSession(body, enroll) {
-    const { patientId, pin, mobile } = body;
-    if (typeof patientId !== 'string' || !/^\d{1,12}$/.test(patientId) ||
-        typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
-      reject(400, 'INVALID_INPUT', 'Enter a patient ID and six-digit PIN.');
-    }
-    const record = pins.get(patientId);
-    const now = Date.now();
-    const previous = attempts.get(patientId);
-    const limit = previous && previous.until > now ? previous : { count: 0, until: now + 300000 };
-    if (limit.count >= 5) reject(429, 'LOCKED', 'Try again in five minutes or contact reception.');
-    limit.count++;
-    attempts.set(patientId, limit);
-    if (enroll) {
-      if (!record || record.hash || record.until < now || record.mobile !== mobile) {
-        reject(403, 'ENROLLMENT_UNAVAILABLE', 'Contact reception to set up your PIN.');
-      }
-      const salt = randomBytes(16);
-      const hash = await deriveScrypt(pin, salt, 32);
-      if (pins.get(patientId) !== record || record.until < Date.now()) reject(409, 'EXPIRED', 'Contact reception.');
-      pins.set(patientId, { salt, hash });
-    } else {
-      if (!record?.hash || !timingSafeEqual(record.hash, await deriveScrypt(pin, record.salt, 32))) {
-        reject(401, 'INVALID_PIN', 'Check your patient ID and PIN.');
-      }
-      if (pins.get(patientId) !== record) reject(401, 'INVALID_PIN', 'Sign in again.');
-    }
-    attempts.delete(patientId);
-    const accessToken = randomUUID();
-    sessions.set(accessToken, patientId);
-    return { patientId, accessToken };
+  function authorizePinSetup(patientId, mobile) {
+    resetPin(patientId);
+    enrollmentGrants.set(patientId, { mobile, until: Date.now() + 600000 });
   }
 
   return createServer(async (request, response) => {
@@ -503,6 +485,9 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         if (url.pathname === '/internal/reception/pin-setup') {
           await authenticate(request, 'supervisor');
           const { patientId, mobile } = await bodyFrom(request);
+          if (fixture.hospital?.profile === 'care') {
+            reject(403, 'IDENTITY_CHECK_REQUIRED', 'Use audited reception identity verification.');
+          }
           if (scheduling?.pin) return json(response, 200, await scheduling.pin.setup(patientId, mobile));
           const patient = patientRecords.get(patientId);
           if (!patient || patient.mobile !== mobile) {
@@ -519,7 +504,12 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
               typeof body.pin !== 'string' || !/^\d{6}$/.test(body.pin)) {
             reject(400, 'INVALID_INPUT', 'Enter a patient ID and six-digit PIN.');
           }
-          return json(response, 200, await (scheduling?.pin ? scheduling.pin.session(body, enroll) : pinSession(body, enroll)));
+          const portal = !enroll || !body.callId;
+          if (enroll && portal && fixture.hospital?.profile === 'care') {
+            reject(400, 'CALL_REQUIRED', 'A private call is required.');
+          }
+          const verify = scheduling?.verifyVoicePin ?? handlers.verifyVoicePin;
+          return json(response, 200, await verify({ body, portal, enroll }));
         }
         if (['/v1/patients', '/v1/verification/challenges', '/v1/verification/confirm'].includes(url.pathname)) {
           reject(403, 'PIN_REQUIRED', 'Use patient PIN sign-in or contact reception.');
@@ -535,7 +525,11 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         sessions.set(accessToken, patientId);
         return json(response, 200, { accessToken, patientId });
       }
-      if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode, ok: true, ...(patientPin && { patientPin }) });
+      if (request.method === 'GET' && url.pathname === '/health') {
+        return json(response, 200, { mode, ok: true,
+          ...(fixture.hospital?.profile && { profile: fixture.hospital.profile }),
+          ...(patientPin && { patientPin }) });
+      }
       if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, makeOpenApi());
       for (const { method, operation, options, pattern } of routes) {
         const match = url.pathname.match(pattern);

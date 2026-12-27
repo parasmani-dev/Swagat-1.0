@@ -16,6 +16,17 @@ export function createVoicePinAccess(pool, reject, hashToken, serviceToken) {
   const requireConfiguredService = () => {
     if (!serviceToken || serviceToken === 'mock-service') reject(503, 'VOICE_DISABLED', 'Voice verification is unavailable.');
   };
+  async function setPin(db, {patientId, pin}) {
+    const salt = randomBytes(16).toString('hex');
+    const verifier = (await derive(pin, salt, 64)).toString('hex');
+    await db.query(`INSERT INTO swagat_voice_pins (patient_id, salt, verifier)
+      VALUES ($1, $2, $3) ON CONFLICT (patient_id) DO UPDATE SET salt = EXCLUDED.salt,
+      verifier = EXCLUDED.verifier, failures = 0, locked_until = NULL`, [patientId, salt, verifier]);
+    await db.query('DELETE FROM swagat_pin_enrollment_grants WHERE patient_id = $1', [patientId]);
+    await db.query('DELETE FROM swagat_sessions WHERE patient_id = $1', [patientId]);
+    await db.query('DELETE FROM swagat_voice_calls WHERE patient_id = $1', [patientId]);
+  }
+
   return {
     async verifyPinEnrollmentIdentity({ actor, body }) {
       const verificationId = randomUUID();
@@ -43,8 +54,6 @@ export function createVoicePinAccess(pool, reject, hashToken, serviceToken) {
       return { verificationId };
     },
     async setVoicePin({ actor, body }) {
-      const salt = randomBytes(16).toString('hex');
-      const verifier = (await derive(body.pin, salt, 64)).toString('hex');
       const db = await pool.connect();
       try {
         await db.query('BEGIN');
@@ -55,14 +64,9 @@ export function createVoicePinAccess(pool, reject, hashToken, serviceToken) {
           FOR UPDATE`, [body.verificationId, body.patientId, actor.id]);
         if (!grant.rowCount) reject(403, 'ENROLLMENT_VERIFICATION_REQUIRED', 'Complete a fresh reception identity check.');
         const existing = await db.query('SELECT 1 FROM swagat_voice_pins WHERE patient_id = $1', [body.patientId]);
-        const result = await db.query(`INSERT INTO swagat_voice_pins (patient_id, salt, verifier)
-          SELECT patient_id, $2, $3 FROM swagat_patients WHERE patient_id = $1
-          ON CONFLICT (patient_id) DO UPDATE SET salt = EXCLUDED.salt, verifier = EXCLUDED.verifier,
-          failures = 0, locked_until = NULL`, [body.patientId, salt, verifier]);
-        if (!result.rowCount) reject(404, 'NOT_FOUND', 'Patient unavailable.');
+        await setPin(db, body);
         await db.query(`UPDATE swagat_pin_enrollment_audit SET completed_at = clock_timestamp(), action = $2
           WHERE verification_id = $1`, [body.verificationId, existing.rowCount ? 'RESET' : 'ENROLLED']);
-        await db.query('DELETE FROM swagat_voice_calls WHERE patient_id = $1', [body.patientId]);
         await db.query('COMMIT');
         return { ok: true };
       } catch (error) {
@@ -82,24 +86,38 @@ export function createVoicePinAccess(pool, reject, hashToken, serviceToken) {
       await pool.query('DELETE FROM swagat_voice_calls WHERE call_id = $1', [body.callId]);
       return { ok: true };
     },
-    async verifyVoicePin({ body }) {
-      requireConfiguredService();
+    async verifyVoicePin({ body, portal = false, enroll = false }) {
+      if (!portal) requireConfiguredService();
       const db = await pool.connect();
       let session;
       try {
         await db.query('BEGIN');
+        if (enroll) {
+          await db.query('SELECT 1 FROM swagat_patients WHERE patient_id = $1 FOR UPDATE', [body.patientId]);
+          const grant = await db.query(`SELECT 1 FROM swagat_pin_enrollment_grants
+            WHERE patient_id = $1 AND mobile = $2 AND expires_at > clock_timestamp() FOR UPDATE`,
+            [body.patientId, body.mobile]);
+          if (!grant.rowCount) reject(403, 'ENROLLMENT_UNAVAILABLE', 'Contact reception.');
+          await setPin(db, body);
+        }
         const { rows: [pin] } = await db.query(`SELECT *, locked_until > now() AS locked
           FROM swagat_voice_pins WHERE patient_id = $1 FOR UPDATE`, [body.patientId]);
-        const { rowCount } = await db.query(`SELECT 1 FROM swagat_voice_calls
-          WHERE call_id = $1 AND expires_at > now() AND patient_id IS NULL FOR UPDATE`, [body.callId]);
-        if (!rowCount) fail();
+        if (!portal) {
+          const { rowCount } = await db.query(`SELECT 1 FROM swagat_voice_calls
+            WHERE call_id = $1 AND expires_at > now() AND patient_id IS NULL FOR UPDATE`, [body.callId]);
+          if (!rowCount) fail();
+        }
         if (pin?.locked) reject(429, 'PIN_COOLDOWN', 'Try again later.');
         const derived = await derive(body.pin, pin?.salt ?? '00000000000000000000000000000000', 64);
         if (pin && timingSafeEqual(derived, Buffer.from(pin.verifier, 'hex'))) {
           const accessToken = randomBytes(32).toString('base64url');
-          const updated = await db.query(`UPDATE swagat_voice_calls SET patient_id = $2, token_hash = $3
-            WHERE call_id = $1 AND expires_at > clock_timestamp()`, [body.callId, body.patientId, hashToken(accessToken)]);
+          const updated = portal
+            ? await db.query("INSERT INTO swagat_sessions VALUES ($1, $2, now() + interval '1 hour')",
+              [hashToken(accessToken), body.patientId])
+            : await db.query(`UPDATE swagat_voice_calls SET patient_id = $2, token_hash = $3
+              WHERE call_id = $1 AND expires_at > clock_timestamp()`, [body.callId, body.patientId, hashToken(accessToken)]);
           if (updated.rowCount) session = { accessToken, patientId: body.patientId };
+          if (enroll && !session) fail();
           await db.query('UPDATE swagat_voice_pins SET failures = 0, locked_until = NULL WHERE patient_id = $1', [body.patientId]);
         } else if (pin) {
           const failures = (pin.locked_until ? 0 : pin.failures) + 1;

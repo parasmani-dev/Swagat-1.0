@@ -1,6 +1,7 @@
-"""Synthetic General Medicine booking for the local Exotel handset demo."""
+"""Synthetic directory booking for the local Exotel handset demo."""
 
 import json
+import os
 import subprocess
 from datetime import datetime
 from urllib.error import HTTPError
@@ -67,7 +68,15 @@ class DemoBooking:
 
     def offer(self):
         self.selected = None
-        self.slots = self.request("slots?doctorId=DR001")[:2]
+        doctors = self.request("directory/doctors")
+        eligible = {row["doctorId"] for row in doctors if "emergency" not in row["departmentId"]}
+        slots = [row for row in self.request("slots") if row["doctorId"] in eligible]
+        departments = {row["departmentId"]: row["name"] for row in self.request("directory/departments")}
+        self.slots = []
+        if slots:
+            doctor = next(row for row in doctors if row["doctorId"] == slots[0]["doctorId"])
+            self.provider = departments[doctor["departmentId"]] + " with " + doctor["name"]
+            self.slots = [slot for slot in slots if slot["doctorId"] == doctor["doctorId"]][:2]
         if not self.slots:
             self.finished = True
             return "No appointments are available. Say I need help to speak to someone."
@@ -75,7 +84,7 @@ class DemoBooking:
             datetime.fromisoformat(slot["startsAt"]).strftime("%B %d, %Y at %I:%M %p")
             for slot in self.slots
         ]
-        first = f"General Medicine with Doctor Ananya Vardhan. First, {self.times[0]}."
+        first = f"{self.provider}. First, {self.times[0]}."
         if len(self.times) == 1:
             return first + " Say first to choose this time."
         return f"{first} Second, {self.times[1]}. Say first or second."
@@ -96,7 +105,7 @@ class DemoBooking:
             if index < len(self.slots):
                 self.selected = self.slots[index]["slotId"]
                 self.prompt = (
-                    f"Book General Medicine with Doctor Ananya Vardhan on {self.times[index]} India time? "
+                    f"Book {self.provider} on {self.times[index]} India time? "
                     "Say yes to book or no to choose again."
                 )
         elif self.selected is not None and phrase == "no":
@@ -111,18 +120,14 @@ class DemoBooking:
         if self.caller_patient_id:
             request = Request(self.base.replace("/v1/", "/internal/demo-caller-session"),
                               json.dumps({"patientId": self.caller_patient_id}).encode(),
-                              {"Authorization": "Bearer mock-service", "Content-Type": "application/json"})
+                              {"Authorization": "Bearer " + os.getenv("SWAGAT_SERVICE_TOKEN", "mock-service"), "Content-Type": "application/json"})
             with urlopen(request, timeout=4) as response:
                 session = json.load(response)
             if session["patientId"] != self.caller_patient_id:
                 raise ValueError("Wrong demo patient")
             self.headers["Authorization"] = "Bearer " + session["accessToken"]
             return
-        challenge = self.request("verification/challenges", {"patientId": "100001"})
-        session = self.request("verification/confirm", {
-            "challengeId": challenge["challengeId"], "code": "123456",
-        })
-        self.headers["Authorization"] = "Bearer " + session["accessToken"]
+        raise ValueError("A verified patient session is required.")
 
     def confirm(self):
         self.verify()

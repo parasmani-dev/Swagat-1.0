@@ -1,18 +1,22 @@
 param([switch]$TwoCallers, [switch]$PatientPin, [int]$ApiPort = 4101, [int]$PhonePort = 5003)
-if ($TwoCallers -and $PatientPin) { throw 'Choose one demo mode.' }
+if ($PatientPin) { throw 'PIN booking is restricted to synthetic tests pending provider validation.' }
 $ErrorActionPreference = 'Stop'
 $demo = (Join-Path $env:TEMP 'swagat-exotel-demo').Replace('\','/')
 $env:MOCK_API_PORT = "$ApiPort"
 $health = Invoke-RestMethod "http://127.0.0.1:$ApiPort/health"
+if ($health.profile -ne 'care' -or $health.mode -ne 'mock') { throw 'The Care mock API is required.' }
 if ([bool]$health.patientPin -ne [bool]$PatientPin) { throw 'Phone and API PIN modes must match.' }
 $slots = Invoke-RestMethod "http://127.0.0.1:$ApiPort/v1/slots"
 if (!$slots.Count) { throw 'No available slots in the mock API.' }
 
 try {
+    $firstId = Read-Host 'First Care patient ID'
+    $first = Read-Host "Test phone for patient $firstId"
+    $env:SWAGAT_DEMO_CALLER_MAP = "$first=$firstId"
     if ($TwoCallers) {
-        $first = Read-Host 'Test phone for patient 100001'
-        $second = Read-Host 'Test phone for patient 100002'
-        $env:SWAGAT_DEMO_CALLER_MAP = "$first=100001,$second=100002"
+        $secondId = Read-Host 'Second Care patient ID'
+        $second = Read-Host "Test phone for patient $secondId"
+        $env:SWAGAT_DEMO_CALLER_MAP = "$first=$firstId,$second=$secondId"
     }
     $env:OPENAI_API_KEY = [Net.NetworkCredential]::new('', (Read-Host 'OpenAI key' -AsSecureString)).Password.Trim()
     $env:SARVAM_API_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Sarvam key' -AsSecureString)).Password.Trim()
@@ -45,9 +49,11 @@ try {
         throw "Sarvam speech check failed ($($_.Exception.Response.StatusCode)). Check the key and credits."
     }
     Write-Host "Sarvam speech check passed. Starting booking agent on port $PhonePort."
-    $mode = if ($PatientPin) { '--patient-pin' }
-    uv run --offline --env-file "$demo/demo.env" --script "$PSScriptRoot/exotel_greeting.py" "$demo/greeting.wav" --sarvam --demo-booking --handoff --port $PhonePort --rate-limit-audio "$demo/rate-limit.wav" $mode
+    uv run --offline --env-file "$demo/demo.env" --script "$PSScriptRoot/exotel_greeting.py" "$demo/greeting.wav" --sarvam --demo-booking --handoff --port $PhonePort --rate-limit-audio "$demo/rate-limit.wav"
 } finally {
     Remove-Item Env:OPENAI_API_KEY,Env:SARVAM_API_KEY -ErrorAction SilentlyContinue
+    $firstId = Read-Host 'First Care patient ID'
+    $first = Read-Host "Test phone for patient $firstId"
+    $env:SWAGAT_DEMO_CALLER_MAP = "$first=$firstId"
     if ($TwoCallers) { Remove-Item Env:SWAGAT_DEMO_CALLER_MAP -ErrorAction SilentlyContinue }
 }

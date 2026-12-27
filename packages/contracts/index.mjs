@@ -57,7 +57,7 @@ export const schemas = {
   Assignment: object({ assigneeId: string }),
   EscalationTransition: object({ status: choice('ACCEPTED', 'RESOLVED') }),
   Escalation: object({ caseId: string, summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'),
-    callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] },
+    departmentId: { type: ['string', 'null'] }, callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] },
     ...Object.fromEntries(['browserStartedAt', 'browserEndedAt', 'requestedAt', 'assignedAt', 'acceptedAt', 'resolvedAt']
       .map(key => [key, { anyOf: [timestamp, { type: 'null' }] }])),
   }, ['caseId', 'summary', 'priority', 'callId', 'status', 'assigneeId']),

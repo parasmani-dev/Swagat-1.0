@@ -14,7 +14,7 @@ export function createDemoVerificationProvider() {
 
 export function createPostgresAccess(pool, { provider, serviceToken, receptionPinToken, reject }) {
   const fields = `case_id AS "caseId", summary, priority, call_id AS "callId", status, assignee_id AS "assigneeId",
-    browser_started_at AS "browserStartedAt", browser_ended_at AS "browserEndedAt",
+    department_id AS "departmentId", browser_started_at AS "browserStartedAt", browser_ended_at AS "browserEndedAt",
     requested_at AS "requestedAt", assigned_at AS "assignedAt", accepted_at AS "acceptedAt", resolved_at AS "resolvedAt"`;
   const failVerification = () => reject(401, 'VERIFICATION_FAILED', 'Verification failed.');
   return {
