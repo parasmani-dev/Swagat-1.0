@@ -75,7 +75,8 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
         const report = await adapter.getReportStatus(order.externalId, db);
         if (['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status)) return [];
         const booking = await linked(db, order.externalId);
-        const available = slots.filter(slot => slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId));
+        const available = slots.filter(slot => slot.departmentId !== 'emergency-doctors' &&
+          slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId));
         if (booking && (booking.scan.status === 'CANCELLED' || booking.review.status === 'CANCELLED')) return [];
         if (!booking) return available.filter(slot => [order.serviceExternalId, order.relatedReviewServiceExternalId].includes(slot.serviceId));
         const readyAt = report.actualReadyAt ?? report.expectedReadyAt;

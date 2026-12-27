@@ -48,7 +48,9 @@ function validateSchema(spec, schema, value, path = '$') {
 
 test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and returns a schema-valid response', { skip: !process.env.TEST_DATABASE_URL }, async t => {
   const { start } = await postgresEnvironment(t);
-  const { request } = await start();
+  const service = 'contract-test-service-secret';
+  const reception = 'contract-test-reception-secret';
+  const { request } = await start({serviceToken: service, receptionPinToken: reception});
   const spec = JSON.parse(await readFile(new URL('../docs/openapi.json', import.meta.url), 'utf8'));
   assert.deepEqual(spec, makeOpenApi());
   assert.deepEqual((await request('/openapi.json')).data, spec);
@@ -67,7 +69,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     validateSchema(spec, schema, response.data, operation.operationId);
     responses++;
   }
-  async function invoke(name, { params = {}, query = {}, body, token, key, expected } = {}) {
+  async function invoke(name, { params = {}, query = {}, body, token, key, voiceCall, expected } = {}) {
     const { path, method, operation } = operations.get(name);
     const url = path.replace(/\{(\w+)\}/g, (_, name) => encodeURIComponent(params[name]));
     const queryString = new URLSearchParams(query).toString();
@@ -76,12 +78,12 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     expected ??= success;
     if (expected === success) {
       for (const parameter of operation.parameters) {
-        const value = parameter.in === 'path' ? params[parameter.name] : parameter.in === 'query' ? query[parameter.name] : key;
+        const value = parameter.in === 'path' ? params[parameter.name] : parameter.in === 'query' ? query[parameter.name] : parameter.name === 'X-Swagat-Voice-Call' ? voiceCall : key;
         if (parameter.required || value !== undefined) validateSchema(spec, parameter.schema, value, `${name}.${parameter.name}`);
       }
       if (operation.requestBody) validateSchema(spec, operation.requestBody.content['application/json'].schema, body, `${name}.request`);
     }
-    const input = { method, body, token, key };
+    const input = { method, body, token, key, voiceCall };
     const response = await request(endpoint, input);
     validateResponse(operation, response, expected);
     if (expected === success && !successful.has(name)) {
@@ -98,7 +100,6 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     }
     return response.data;
   }
-  const service = 'mock-service';
   const supervisor = 'mock-supervisor';
   const triage = 'mock-triage';
   const overview=await invoke('hospitalOverview',{token:supervisor});
@@ -112,7 +113,19 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   }
   const one = await verify('100001');
   const two = await verify('100002');
+  const grant = await invoke('verifyPinEnrollmentIdentity', {token: reception, body: {
+    patientId: '100001', dateOfBirth: '1990-01-01', identityCheck: 'IN_PERSON_PHOTO_ID',
+  }});
+  await invoke('setVoicePin', {token: reception, body: {patientId: '100001', pin: '817426', ...grant}});
+  const voice = await invoke('openVoiceCall', {token: service});
+  const verified = await invoke('verifyVoicePin', {token: service, body: {...voice, patientId: '100001', pin: '817426'}});
+  const scoped = {token: verified.accessToken, voiceCall: voice.callId};
+  await invoke('saveVoiceMemory', {...scoped, body: {stage: 'date', time: '09:30'}});
+  assert.deepEqual(await invoke('readVoiceMemory', scoped), {stage: 'date', time: '09:30'});
+  await invoke('closeVoiceCall', {token: service, body: voice});
   await invoke('listDepartments');
+  await invoke('listLocations');
+  await invoke('getEmergencyDirectory');
   await invoke('listDoctors', { query: { departmentId: 'general' } });
   await invoke('listSlots', { query: { doctorId: 'DR001' } });
   const booked = await invoke('bookAppointment', { token: one, key: 'contract-book', body: { slotId: 'slot-1', confirmedByPatient: true } });
@@ -143,8 +156,24 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   assert.equal((await invoke('getReportDelayRoute', { params: delayParams, token: service })).channel, 'CALLBACK');
   await invoke('claimReportDelay', { params: delayParams, token: service });
   const callback = await invoke('createReportDelayCallback', { params: delayParams, token: service });
-  await invoke('createEscalation', { token: service, body: { summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call' } });
+  const voiceCase = await invoke('createEscalation', { token: service, body: {
+    summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call', browserStartedAt: '2029-12-31T10:00:00Z',
+  } });
+  assert.ok(voiceCase.requestedAt);
+  await invoke('getVoiceEscalation', { token: service, params: {caseId: voiceCase.caseId} });
   await invoke('listEscalations', { token: supervisor });
+  const browserParams = {caseId: voiceCase.caseId};
+  assert.ok((await invoke('assignEscalation', {token: supervisor, params: browserParams, body: {assigneeId: 'NUR001'}})).assignedAt);
+  assert.ok((await invoke('updateEscalationStatus', {token: triage, params: browserParams, body: {status: 'ACCEPTED'}})).acceptedAt);
+  const closeBrowser = {token: service, body: {callId: voiceCase.callId}};
+  await invoke('endBrowserHandoff', closeBrowser);
+  const ended = await invoke('getVoiceEscalation', {token: service, params: browserParams});
+  assert.ok(ended.browserEndedAt);
+  assert.equal(ended.status, 'ACCEPTED');
+  await invoke('endBrowserHandoff', closeBrowser);
+  const resolved = await invoke('updateEscalationStatus', {token: triage, params: browserParams, body: {status: 'RESOLVED'}});
+  assert.equal(resolved.browserEndedAt, ended.browserEndedAt);
+  assert.ok(resolved.resolvedAt);
   const caseParams = { caseId: callback.caseId };
   await invoke('assignEscalation', { token: supervisor, params: caseParams, body: { assigneeId: 'NUR001' } });
   await invoke('getCallbackContact', { token: triage, params: caseParams });

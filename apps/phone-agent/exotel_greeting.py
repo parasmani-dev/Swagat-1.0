@@ -78,18 +78,20 @@ class DetectHelpRequest(FrameProcessor):
 
 
 def create_mock_case(call_id: str, phrase: str, api_port: int) -> str:
-    display_phrase = (phrase[0].upper() + phrase[1:]).replace(" i ", " I ")
-    if display_phrase.startswith("Wait "):
-        display_phrase = "Wait, " + display_phrase.removeprefix("Wait ")
+    base_url = os.environ.get("SWAGAT_API_URL", f"http://127.0.0.1:{api_port}/v1").rstrip("/")
+    with urlopen(base_url + "/directory/departments", timeout=3) as response:
+        departments = json.load(response)
+    primary = next((row for row in departments if row["departmentId"] in {"general-medicine", "general"}), None)
     body = json.dumps({
         "callId": call_id,
         "priority": "ROUTINE",
-        "summary": f"Caller said: “{display_phrase}.”",
+        "summary": "Phone caller requested staff assistance.",
+        **({"departmentId": primary["departmentId"]} if primary else {}),
     }).encode("utf-8")
     request = Request(
-        f"http://127.0.0.1:{api_port}/v1/escalations",
+        base_url + "/escalations",
         data=body,
-        headers={"Authorization": "Bearer mock-service", "Content-Type": "application/json"},
+        headers={"Authorization": "Bearer " + os.environ.get("SWAGAT_SERVICE_TOKEN", "mock-service"), "Content-Type": "application/json"},
         method="POST",
     )
     with urlopen(request, timeout=3) as response:
@@ -100,14 +102,12 @@ def create_mock_case(call_id: str, phrase: str, api_port: int) -> str:
 
 def triage_accepted(case_id: str, call_id: str, api_port: int) -> bool:
     request = Request(
-        f"http://127.0.0.1:{api_port}/v1/escalations",
-        headers={"Authorization": "Bearer mock-triage"},
+        os.environ.get("SWAGAT_API_URL", f"http://127.0.0.1:{api_port}/v1").rstrip("/") + f"/escalations/{case_id}/voice-status",
+        headers={"Authorization": "Bearer " + os.environ.get("SWAGAT_SERVICE_TOKEN", "mock-service")},
     )
     with urlopen(request, timeout=3) as response:
-        return any(
-            case["caseId"] == case_id and case["callId"] == call_id and case["status"] == "ACCEPTED"
-            for case in json.load(response)
-        )
+        case = json.load(response)
+        return case["caseId"] == case_id and case["callId"] == call_id and case["status"] == "ACCEPTED"
 
 
 def load_greeting(filename: str) -> bytes:

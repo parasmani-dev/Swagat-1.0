@@ -15,6 +15,10 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query('SELECT pg_advisory_xact_lock(821001)');
     await setup.query(migration);
     await setup.query(await readFile(new URL('./002-access.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./011-voice-pin.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./012-voice-memory.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./013-browser-handoff.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./014-pin-enrollment.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./010-schedule-allocations.sql', import.meta.url), 'utf8'));
     for (const member of staff) {
@@ -112,6 +116,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
         if (rowCount) reject(409, 'LINKED_APPOINTMENT', 'Use the diagnostic review rescheduling workflow.');
       }
       const slot = slots.find(item => item.slotId === body.slotId);
+      if (slot?.departmentId === 'emergency-doctors') reject(409, 'SLOT_UNAVAILABLE', 'Emergency duty shifts cannot be booked.');
       if (slotEligibility(slot, clock()) !== 'available') reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
       const result = {
         appointmentId: existing?.appointmentId ?? null, patientId: actor.id,

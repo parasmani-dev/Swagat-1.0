@@ -89,7 +89,7 @@ export function createSyntheticHospitalAdapter(pool, slots, clock = () => Date.n
       if(await patientAllocationConflict(db,request.patientExternalId,request.items,slots))return finish(rejected('PATIENT_OVERLAP','The patient has an overlapping external allocation.'));
       if (new Set(ids).size !== ids.length || request.items.some(item => {
         const slot = byId.get(item.slotExternalId);
-        return slotEligibility(slot, clock()) !== 'available' || !item.resourceExternalIds?.includes(slot.doctorId) || item.serviceExternalId !== (slot.serviceId ?? 'consultation') ||
+        return slot?.departmentId === 'emergency-doctors' || slotEligibility(slot, clock()) !== 'available' || !item.resourceExternalIds?.includes(slot.doctorId) || item.serviceExternalId !== (slot.serviceId ?? 'consultation') ||
           Date.parse(item.startsAt) !== Date.parse(slot.startsAt) || Date.parse(item.endsAt) !== Date.parse(slot.endsAt);
       })) return finish(rejected('INVALID_SLOT', 'Choose valid hospital slots.'));
       const savedBookings = [];

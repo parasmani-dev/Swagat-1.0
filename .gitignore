@@ -8,6 +8,7 @@ coverage/
 *.log
 *.sqlite*
 .npm-cache/
+__pycache__/
+*.pyc
 .local/
 tmp/
-__pycache__/

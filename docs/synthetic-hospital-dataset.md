@@ -30,6 +30,8 @@ Diagnostic sessions reserve their assigned clinicians. Overlapping consultation 
 
 ## Runtime behavior
 
+The local mock API recalculates doctor consultation availability when the date changes in Asia/Kolkata. On December 26, 2026, the booking window runs through January 8, 2027, inclusive. Each new day moves the window forward without restarting the server. Doctor schedules, leave, blocked slots, reservations and elapsed times still determine which slots are offered. The January 2030 fixture remains the schedule template and the source for fixed-date regression tests.
+
 The API checks working hours, sessions, approved leave and slot status when listing or booking slots. PostgreSQL seeds patients, staff, slot IDs, diagnostic orders, initial reports and the example confirmed appointment. Booked slots are excluded through the reservation ledger. Blocked and unavailable slots cannot be booked. Triage cases remain illustrative snapshots. Patient histories and nurse coverage are persisted. Department-aware escalation assignment checks nurse coverage when a department is supplied. Service and location fields remain fixture metadata.
 
 The public HospitalAdapter contract remains unchanged. The API projects directory records to the existing response schema. Existing database patient records are preserved during startup, so a fresh test database is needed to inspect all new patient seeds.
