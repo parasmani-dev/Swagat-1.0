@@ -17,17 +17,51 @@ export function createVoicePinAccess(pool, reject, hashToken, serviceToken) {
     if (!serviceToken || serviceToken === 'mock-service') reject(503, 'VOICE_DISABLED', 'Voice verification is unavailable.');
   };
   return {
-    async setVoicePin({ body }) {
+    async verifyPinEnrollmentIdentity({ actor, body }) {
+      const verificationId = randomUUID();
+      const db = await pool.connect();
+      let verified;
+      try {
+        await db.query('BEGIN');
+        await db.query('SELECT pg_advisory_xact_lock(821014)');
+        const { rowCount } = await db.query(`SELECT 1 FROM swagat_pin_enrollment_audit
+          WHERE reception_actor = $1 AND NOT verified AND checked_at > now() - interval '10 minutes'
+          LIMIT 10`, [actor.id]);
+        if (rowCount >= 10) reject(429, 'PIN_ENROLLMENT_COOLDOWN', 'Try again later.');
+        const { rows: [patient] } = await db.query(`SELECT patient_id, to_char(date_of_birth, 'YYYY-MM-DD') = $2 AS matches
+          FROM swagat_patients WHERE patient_id = $1`, [body.patientId, body.dateOfBirth]);
+        verified = patient?.matches === true;
+        await db.query(`INSERT INTO swagat_pin_enrollment_audit
+          (verification_id, patient_id, reception_actor, identity_check, verified) VALUES ($1,$2,$3,$4,$5)`,
+          [verificationId, patient?.patient_id ?? null, actor.id, body.identityCheck, verified]);
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK');
+        throw error;
+      } finally { db.release(); }
+      if (!verified) reject(403, 'IDENTITY_CHECK_FAILED', 'Patient identity could not be verified.');
+      return { verificationId };
+    },
+    async setVoicePin({ actor, body }) {
       const salt = randomBytes(16).toString('hex');
       const verifier = (await derive(body.pin, salt, 64)).toString('hex');
       const db = await pool.connect();
       try {
         await db.query('BEGIN');
+        await db.query('SELECT 1 FROM swagat_patients WHERE patient_id = $1 FOR UPDATE', [body.patientId]);
+        const grant = await db.query(`SELECT 1 FROM swagat_pin_enrollment_audit
+          WHERE verification_id = $1 AND patient_id = $2 AND reception_actor = $3
+          AND verified AND action IS NULL AND checked_at > clock_timestamp() - interval '5 minutes'
+          FOR UPDATE`, [body.verificationId, body.patientId, actor.id]);
+        if (!grant.rowCount) reject(403, 'ENROLLMENT_VERIFICATION_REQUIRED', 'Complete a fresh reception identity check.');
+        const existing = await db.query('SELECT 1 FROM swagat_voice_pins WHERE patient_id = $1', [body.patientId]);
         const result = await db.query(`INSERT INTO swagat_voice_pins (patient_id, salt, verifier)
           SELECT patient_id, $2, $3 FROM swagat_patients WHERE patient_id = $1
           ON CONFLICT (patient_id) DO UPDATE SET salt = EXCLUDED.salt, verifier = EXCLUDED.verifier,
           failures = 0, locked_until = NULL`, [body.patientId, salt, verifier]);
         if (!result.rowCount) reject(404, 'NOT_FOUND', 'Patient unavailable.');
+        await db.query(`UPDATE swagat_pin_enrollment_audit SET completed_at = clock_timestamp(), action = $2
+          WHERE verification_id = $1`, [body.verificationId, existing.rowCount ? 'RESET' : 'ENROLLED']);
         await db.query('DELETE FROM swagat_voice_calls WHERE patient_id = $1', [body.patientId]);
         await db.query('COMMIT');
         return { ok: true };

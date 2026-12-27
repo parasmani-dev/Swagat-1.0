@@ -639,6 +639,110 @@
         }
       }
     },
+    "/staff/voice-pin/verify-identity": {
+      "post": {
+        "operationId": "verifyPinEnrollmentIdentity",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoicePinGrant"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Action forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "x-actor": "pin-reception",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoicePinIdentityCheck"
+              }
+            }
+          }
+        }
+      }
+    },
     "/staff/voice-pin": {
       "post": {
         "operationId": "setVoicePin",
@@ -723,16 +827,6 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "PostgreSQL required",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -750,8 +844,7 @@
               }
             }
           }
-        },
-        "x-postgres-only": true
+        }
       }
     },
     "/voice/calls": {
@@ -5637,12 +5730,48 @@
           }
         }
       },
+      "VoicePinIdentityCheck": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "patientId",
+          "dateOfBirth",
+          "identityCheck"
+        ],
+        "properties": {
+          "patientId": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "dateOfBirth": {
+            "type": "string",
+            "format": "date"
+          },
+          "identityCheck": {
+            "const": "IN_PERSON_PHOTO_ID"
+          }
+        }
+      },
+      "VoicePinGrant": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verificationId"
+        ],
+        "properties": {
+          "verificationId": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
       "VoicePin": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "patientId",
-          "pin"
+          "pin",
+          "verificationId"
         ],
         "properties": {
           "patientId": {
@@ -5653,6 +5782,10 @@
             "type": "string",
             "maxLength": 6,
             "pattern": "^[0-9]{6}$"
+          },
+          "verificationId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
         }
       },

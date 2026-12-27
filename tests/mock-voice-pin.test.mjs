@@ -6,6 +6,16 @@ import { activeFixture } from '../apps/api/hospital/active-fixture.mjs';
 const patientId = activeFixture.patients[0].patientId;
 const secondPatientId = activeFixture.patients[1].patientId;
 
+async function enroll(post, patientId, pin) {
+  const reception = 'local-demo-reception-token';
+  const verified = await post('/staff/voice-pin/verify-identity', reception, {
+    patientId, dateOfBirth: activeFixture.patients.find(patient => patient.patientId === patientId).dateOfBirth,
+    identityCheck: 'IN_PERSON_PHOTO_ID',
+  });
+  assert.equal(verified.status, 200);
+  return post('/staff/voice-pin', reception, {patientId, pin, ...verified.data});
+}
+
 async function withServer(options, run) {
   const server = createMockApi(options);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -25,7 +35,8 @@ test('local synthetic voice PINs require separate credentials and stay call-scop
   await withServer({ serviceToken: 'local-demo-service-token', receptionPinToken: 'local-demo-reception-token',
     pinAttempts: 2, pinCooldownSeconds: 60 }, async ({ base, post }) => {
     assert.equal((await post('/staff/voice-pin', 'local-demo-service-token', { patientId, pin: '123456' })).status, 403);
-    assert.deepEqual((await post('/staff/voice-pin', 'local-demo-reception-token', { patientId, pin: '123456' })).data, { ok: true });
+    assert.equal((await post('/staff/voice-pin', 'local-demo-reception-token', { patientId, pin: '123456' })).status, 400);
+    assert.deepEqual((await enroll(post, patientId, '123456')).data, { ok: true });
 
     const opened = await post('/voice/calls', 'local-demo-service-token');
     assert.equal(opened.status, 201);
@@ -54,14 +65,14 @@ test('local synthetic voice PINs require separate credentials and stay call-scop
 test('local synthetic voice PIN attempts lock and reception reset clears the lock', async () => {
   await withServer({ serviceToken: 'local-demo-service-token', receptionPinToken: 'local-demo-reception-token',
     pinAttempts: 2, pinCooldownSeconds: 60 }, async ({ post }) => {
-    await post('/staff/voice-pin', 'local-demo-reception-token', { patientId: secondPatientId, pin: '654321' });
+    assert.equal((await enroll(post, secondPatientId, '654321')).status, 200);
     const opened = await post('/voice/calls', 'local-demo-service-token');
     const body = { callId: opened.data.callId, patientId: secondPatientId, pin: '000000' };
     assert.equal((await post('/voice/verify', 'local-demo-service-token', body)).status, 401);
     assert.equal((await post('/voice/verify', 'local-demo-service-token', body)).status, 401);
     assert.equal((await post('/voice/verify', 'local-demo-service-token', { ...body, pin: '654321' })).status, 429);
 
-    await post('/staff/voice-pin', 'local-demo-reception-token', { patientId: secondPatientId, pin: '654321' });
+    assert.equal((await enroll(post, secondPatientId, '654321')).status, 200);
     const retry = await post('/voice/calls', 'local-demo-service-token');
     assert.equal((await post('/voice/verify', 'local-demo-service-token', {
       callId: retry.data.callId, patientId: secondPatientId, pin: '654321',
@@ -71,7 +82,7 @@ test('local synthetic voice PIN attempts lock and reception reset clears the loc
 
 test('one local call cannot verify the same PIN concurrently twice', async () => {
   await withServer({ serviceToken: 'local-demo-service-token', receptionPinToken: 'local-demo-reception-token' }, async ({ post }) => {
-    await post('/staff/voice-pin', 'local-demo-reception-token', { patientId, pin: '123456' });
+    assert.equal((await enroll(post, patientId, '123456')).status, 200);
     const opened = await post('/voice/calls', 'local-demo-service-token');
     const body = { callId: opened.data.callId, patientId, pin: '123456' };
     const results = await Promise.all([

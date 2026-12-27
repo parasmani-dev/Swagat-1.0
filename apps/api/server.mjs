@@ -54,6 +54,8 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   const challenges = new Map();
   const sessions = new Map();
   const voicePins = new Map();
+  const pinEnrollmentAudit = new Map();
+  let pinIdentityFailures = [];
   const voicePinFailures = new Map();
   const voiceCalls = new Map();
   const voiceTokens = new Map();
@@ -167,11 +169,33 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       voiceMemory.set(actor.id, {summary, expires: clock() + 30 * 86400000});
       return {ok: true};
     },
-    async setVoicePin({ body }) {
+    verifyPinEnrollmentIdentity({ actor, body }) {
       requireVoicePinConfiguration();
-      if (!patientRecords.has(body.patientId)) reject(404, 'NOT_FOUND', 'Patient unavailable.');
+      const now = clock();
+      pinIdentityFailures = pinIdentityFailures.filter(time => time > now - 600_000);
+      if (pinIdentityFailures.length >= 10) reject(429, 'PIN_ENROLLMENT_COOLDOWN', 'Try again later.');
+      const patient = patientRecords.get(body.patientId);
+      const verified = patient?.dateOfBirth === body.dateOfBirth;
+      const verificationId = randomUUID();
+      pinEnrollmentAudit.set(verificationId, { patientId: patient?.patientId, actorId: actor.id,
+        identityCheck: body.identityCheck, verified, checkedAt: now });
+      if (!verified) {
+        pinIdentityFailures.push(now);
+        reject(403, 'IDENTITY_CHECK_FAILED', 'Patient identity could not be verified.');
+      }
+      return { verificationId };
+    },
+    async setVoicePin({ actor, body }) {
+      requireVoicePinConfiguration();
       const salt = randomBytes(16).toString('hex');
       const verifier = await deriveScrypt(body.pin, salt, 64);
+      const grant = pinEnrollmentAudit.get(body.verificationId);
+      if (!grant?.verified || grant.patientId !== body.patientId || grant.actorId !== actor.id ||
+          grant.action || grant.checkedAt <= clock() - 300_000) {
+        reject(403, 'ENROLLMENT_VERIFICATION_REQUIRED', 'Complete a fresh reception identity check.');
+      }
+      grant.action = voicePins.has(body.patientId) ? 'RESET' : 'ENROLLED';
+      grant.completedAt = clock();
       voicePins.set(body.patientId, { salt, verifier });
       voicePinFailures.delete(body.patientId);
       for (const [callId, call] of voiceCalls) {

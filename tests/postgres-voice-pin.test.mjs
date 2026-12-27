@@ -2,6 +2,15 @@ import './support/legacy-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { postgresEnvironment } from './support/postgres-environment.mjs';
+import { randomUUID } from 'node:crypto';
+import { activeFixture } from '../apps/api/hospital/active-fixture.mjs';
+
+async function identityCheck(post, reception, patientId, dateOfBirth) {
+  return post('/staff/voice-pin/verify-identity', reception, {
+    patientId, dateOfBirth: dateOfBirth ?? activeFixture.patients.find(patient => patient.patientId === patientId).dateOfBirth,
+    identityCheck: 'IN_PERSON_PHOTO_ID',
+  });
+}
 
 test('voice PIN verification is private, rate limited, call scoped and revocable', { skip: !process.env.TEST_DATABASE_URL }, async t => {
   const { db, start } = await postgresEnvironment(t);
@@ -13,7 +22,14 @@ test('voice PIN verification is private, rate limited, call scoped and revocable
   const pin = '817426';
   assert.equal((await post('/patient-sessions', undefined, {patientId})).status, 404);
   assert.equal((await post('/staff/voice-pin', 'mock-reception', {patientId, pin})).status, 403);
-  assert.deepEqual((await post('/staff/voice-pin', reception, {patientId, pin})).data, {ok: true});
+  assert.equal((await post('/staff/voice-pin', reception, {patientId, pin})).status, 400);
+  assert.equal((await post('/staff/voice-pin', reception, {patientId, pin, verificationId: randomUUID()})).status, 403);
+  assert.equal((await identityCheck(post, service, patientId)).status, 403);
+  assert.equal((await identityCheck(post, reception, patientId, '1999-01-01')).status, 403);
+  const grant = (await identityCheck(post, reception, patientId)).data;
+  assert.equal((await post('/staff/voice-pin', reception, {patientId: '100002', pin, ...grant})).status, 403);
+  const enrollments = await Promise.all([1, 2].map(() => post('/staff/voice-pin', reception, {patientId, pin, ...grant})));
+  assert.deepEqual(enrollments.map(result => result.status).sort(), [200, 403]);
   const {rows: [stored]} = await db.query('SELECT salt, verifier FROM swagat_voice_pins WHERE patient_id = $1', [patientId]);
   assert.equal(stored.salt.length, 32);
   assert.equal(stored.verifier.length, 128);
@@ -32,6 +48,20 @@ test('voice PIN verification is private, rate limited, call scoped and revocable
   assert.equal((await request('/appointments', {token})).status, 403);
   assert.equal((await request('/appointments', {token, voiceCall: other})).status, 403);
   assert.equal((await request('/appointments', {token, voiceCall: callId})).status, 200);
+  const oldGrant = (await identityCheck(post, reception, patientId)).data;
+  await db.query("UPDATE swagat_pin_enrollment_audit SET checked_at = now() - interval '6 minutes' WHERE verification_id = $1", [oldGrant.verificationId]);
+  assert.equal((await post('/staff/voice-pin', reception, {patientId, pin, ...oldGrant})).status, 403);
+  const reset = (await identityCheck(post, reception, patientId)).data;
+  assert.equal((await post('/staff/voice-pin', reception, {patientId, pin: '764218', ...reset})).status, 200);
+  assert.equal((await request('/appointments', {token, voiceCall: callId})).status, 403);
+  const {rows: audit} = await db.query(`SELECT patient_id, reception_actor, identity_check, verified, completed_at, action
+    FROM swagat_pin_enrollment_audit ORDER BY checked_at`);
+  assert.deepEqual(audit.filter(row => row.completed_at).map(row => row.action), ['ENROLLED', 'RESET']);
+  assert.ok(audit.every(row => row.patient_id === patientId && row.reception_actor === 'reception' && row.identity_check === 'IN_PERSON_PHOTO_ID'));
+  assert.ok(audit.some(row => !row.verified));
+  const retryCall = await open();
+  assert.equal((await post('/voice/verify', service, {callId: retryCall, patientId, pin})).status, 401);
+  assert.equal((await post('/voice/verify', service, {callId: retryCall, patientId, pin: '764218'})).status, 200);
   assert.equal((await post('/voice/end', service, {callId})).status, 200);
   assert.equal((await request('/appointments', {token, voiceCall: callId})).status, 403);
   await db.query("UPDATE swagat_voice_calls SET expires_at = now() - interval '1 second' WHERE call_id = $1", [other]);
@@ -39,6 +69,10 @@ test('voice PIN verification is private, rate limited, call scoped and revocable
   const challenge = (await post('/verification/challenges', undefined, {patientId})).data;
   const portal = (await post('/verification/confirm', undefined, {...challenge, code: '123456'})).data;
   assert.equal((await request('/appointments', {token: portal.accessToken})).status, 200);
+  for (let attempt = 0; attempt < 9; attempt++) {
+    assert.equal((await identityCheck(post, reception, patientId, '1999-01-01')).status, 403);
+  }
+  assert.equal((await identityCheck(post, reception, patientId)).status, 429);
 });
 
 test('voice summaries survive API restart, remain patient-scoped and expire', {skip: !process.env.TEST_DATABASE_URL}, async t => {
@@ -48,7 +82,10 @@ test('voice summaries survive API restart, remain patient-scoped and expire', {s
   const post = (path, token, body) => request(path, {method:'POST', token, body});
   async function verify(patientId, enroll = false) {
     const pin = '839241';
-    if (enroll) assert.equal((await post('/staff/voice-pin', options.receptionPinToken, {patientId, pin})).status, 200);
+    if (enroll) {
+      const grant = (await identityCheck(post, options.receptionPinToken, patientId)).data;
+      assert.equal((await post('/staff/voice-pin', options.receptionPinToken, {patientId, pin, ...grant})).status, 200);
+    }
     const {callId} = (await post('/voice/calls', options.serviceToken)).data;
     const {accessToken} = (await post('/voice/verify', options.serviceToken, {callId, patientId, pin})).data;
     return {token: accessToken, voiceCall: callId};

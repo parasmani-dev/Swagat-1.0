@@ -17,6 +17,11 @@ if ($patientId -notmatch '^20000[1-6]$') {
     throw 'Choose one of the six synthetic patient IDs: 200001 to 200006.'
 }
 
+$dateOfBirth = Read-Host 'Date of birth from the synthetic identification (YYYY-MM-DD)'
+if ((Read-Host 'Type VERIFIED after checking the synthetic photo ID in person') -cne 'VERIFIED') {
+    throw 'Complete the synthetic photo ID check before enrolling a PIN.'
+}
+
 $securePin = Read-Host 'Patient-chosen six-digit PIN' -AsSecureString
 $pinPointer = [IntPtr]::Zero
 try {
@@ -31,14 +36,21 @@ try {
     $receptionToken = $settings['SWAGAT_PIN_RECEPTION_TOKEN']
     if (-not $receptionToken) { throw 'SWAGAT_PIN_RECEPTION_TOKEN is missing from .env.' }
 
-    $body = @{ patientId = $patientId; pin = $pin } | ConvertTo-Json -Compress
+    if (([uri]$apiUrl).Host -notin @('localhost', '127.0.0.1', '[::1]')) {
+        throw 'The synthetic enrollment tool requires a loopback API.'
+    }
+    $headers = @{ Authorization = 'Bearer ' + $receptionToken }
+    $identity = @{ patientId = $patientId; dateOfBirth = $dateOfBirth; identityCheck = 'IN_PERSON_PHOTO_ID' }
     try {
+        $verified = Invoke-RestMethod -Method Post -Uri ($apiUrl.TrimEnd('/') + '/staff/voice-pin/verify-identity') `
+            -Headers $headers -MaximumRedirection 0 -ContentType 'application/json' -Body ($identity | ConvertTo-Json -Compress)
+        $body = @{ patientId = $patientId; pin = $pin; verificationId = $verified.verificationId } | ConvertTo-Json -Compress
         $null = Invoke-RestMethod -Method Post -Uri ($apiUrl.TrimEnd('/') + '/staff/voice-pin') `
             -Headers @{ Authorization = 'Bearer ' + $receptionToken } `
-            -ContentType 'application/json' -Body $body
+            -MaximumRedirection 0 -ContentType 'application/json' -Body $body
     }
     catch {
-        throw 'PIN enrollment failed. Confirm the local API is running, the patient ID is valid, and .env has the separate reception token.'
+        throw 'PIN enrollment failed. Check the local API, synthetic identity details and reception credential.'
     }
     Write-Host "PIN enrolled for synthetic patient $patientId. The PIN was not displayed."
 }
