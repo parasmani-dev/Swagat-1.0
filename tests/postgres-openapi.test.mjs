@@ -153,9 +153,24 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   assert.equal((await invoke('getReportDelayRoute', { params: delayParams, token: service })).channel, 'CALLBACK');
   await invoke('claimReportDelay', { params: delayParams, token: service });
   const callback = await invoke('createReportDelayCallback', { params: delayParams, token: service });
-  const voiceCase = await invoke('createEscalation', { token: service, body: { summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call' } });
+  const voiceCase = await invoke('createEscalation', { token: service, body: {
+    summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call', browserStartedAt: '2029-12-31T10:00:00Z',
+  } });
+  assert.ok(voiceCase.requestedAt);
   await invoke('getVoiceEscalation', { token: service, params: {caseId: voiceCase.caseId} });
   await invoke('listEscalations', { token: supervisor });
+  const browserParams = {caseId: voiceCase.caseId};
+  assert.ok((await invoke('assignEscalation', {token: supervisor, params: browserParams, body: {assigneeId: 'NUR001'}})).assignedAt);
+  assert.ok((await invoke('updateEscalationStatus', {token: triage, params: browserParams, body: {status: 'ACCEPTED'}})).acceptedAt);
+  const closeBrowser = {token: service, body: {callId: voiceCase.callId}};
+  await invoke('endBrowserHandoff', closeBrowser);
+  const ended = await invoke('getVoiceEscalation', {token: service, params: browserParams});
+  assert.ok(ended.browserEndedAt);
+  assert.equal(ended.status, 'ACCEPTED');
+  await invoke('endBrowserHandoff', closeBrowser);
+  const resolved = await invoke('updateEscalationStatus', {token: triage, params: browserParams, body: {status: 'RESOLVED'}});
+  assert.equal(resolved.browserEndedAt, ended.browserEndedAt);
+  assert.ok(resolved.resolvedAt);
   const caseParams = { caseId: callback.caseId };
   await invoke('assignEscalation', { token: supervisor, params: caseParams, body: { assigneeId: 'NUR001' } });
   await invoke('getCallbackContact', { token: triage, params: caseParams });

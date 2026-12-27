@@ -31,6 +31,8 @@ class FakeApi:
 
     async def request(self, path, **kwargs):
         self.calls.append((path, kwargs))
+        if path == '/escalations/browser-call-ended':
+            return {'ok': True}
         if path == '/voice/memory':
             assert kwargs['voice_call'] == 'fake-context' and kwargs['token'] == 'secret-token'
             if kwargs.get('body'):

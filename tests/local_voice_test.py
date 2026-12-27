@@ -202,6 +202,10 @@ class BookingContextTests(unittest.TestCase):
                 self.assertEqual(response['state'], 'handoff')
                 self.assertEqual([args['body']['priority'] for path, args in api.calls
                                   if path == '/escalations'], [priority])
+                request = next(args['body'] for path, args in api.calls if path == '/escalations')
+                self.assertTrue(request['browserStartedAt'])
+                self.assertEqual([args['body']['callId'] for path, args in api.calls
+                                  if path == '/escalations/browser-call-ended'], [request['callId']])
 
     def test_named_doctor_availability_checks_exact_time_and_weekday(self):
         async def check():

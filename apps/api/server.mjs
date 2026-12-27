@@ -305,9 +305,18 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       const { departmentId, ...details } = body;
       if (departmentId && !departments.some(d => d.departmentId === departmentId)) reject(400, 'INVALID_DEPARTMENT', 'Choose a hospital department.');
       const item = { ...details, caseId: randomUUID(), status: 'OPEN', assigneeId: null };
+      if (item.browserStartedAt) item.requestedAt = new Date(clock()).toISOString();
       cases.set(item.caseId, item);
       if (departmentId) caseDepartments.set(item.caseId, departmentId);
       return item;
+    },
+    endBrowserHandoff({ body }) {
+      for (const item of cases.values()) {
+        if (item.callId === body.callId && item.browserStartedAt && !item.browserEndedAt) {
+          item.browserEndedAt = new Date(clock()).toISOString();
+        }
+      }
+      return {ok: true};
     },
     listEscalations({ actor }) {
       if (actor.role === 'supervisor') return [...cases.values()];
@@ -327,6 +336,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       }
       item.assigneeId = body.assigneeId;
       item.status = 'ASSIGNED';
+      if (item.browserStartedAt) item.assignedAt = new Date(clock()).toISOString();
       return item;
     },
     updateEscalationStatus({ params, actor, body }) {
@@ -335,6 +345,9 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       const next = { ASSIGNED: 'ACCEPTED', ACCEPTED: 'RESOLVED' }[item.status];
       if (body.status !== next) reject(409, 'CASE_STATE_CONFLICT', 'Invalid case transition.');
       item.status = body.status;
+      if (item.browserStartedAt) {
+        item[body.status === 'ACCEPTED' ? 'acceptedAt' : 'resolvedAt'] = new Date(clock()).toISOString();
+      }
       return item;
     },
     listNotificationEvents: () => events,

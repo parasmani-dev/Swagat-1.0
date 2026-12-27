@@ -13,7 +13,9 @@ export function createDemoVerificationProvider() {
 }
 
 export function createPostgresAccess(pool, { provider, serviceToken, receptionPinToken, reject }) {
-  const fields = 'case_id AS "caseId", summary, priority, call_id AS "callId", status, assignee_id AS "assigneeId"';
+  const fields = `case_id AS "caseId", summary, priority, call_id AS "callId", status, assignee_id AS "assigneeId",
+    browser_started_at AS "browserStartedAt", browser_ended_at AS "browserEndedAt",
+    requested_at AS "requestedAt", assigned_at AS "assignedAt", accepted_at AS "acceptedAt", resolved_at AS "resolvedAt"`;
   const failVerification = () => reject(401, 'VERIFICATION_FAILED', 'Verification failed.');
   return {
     ...createVoicePinAccess(pool, reject, hashToken, serviceToken),
@@ -112,9 +114,16 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
     },
     async createEscalation({ body }) {
       if (body.departmentId && !hospitalFixture.departments.some(d => d.departmentId === body.departmentId)) reject(400, 'INVALID_DEPARTMENT', 'Choose a hospital department.');
-      const { rows } = await pool.query(`INSERT INTO swagat_escalations (case_id, summary, priority, call_id, status, assignee_id, department_id) VALUES ($1,$2,$3,$4,'OPEN',NULL,$5) RETURNING ${fields}`,
-        [randomUUID(), body.summary, body.priority, body.callId, body.departmentId ?? null]);
+      const { rows } = await pool.query(`INSERT INTO swagat_escalations
+        (case_id, summary, priority, call_id, status, assignee_id, department_id, browser_started_at, requested_at)
+        VALUES ($1,$2,$3,$4,'OPEN',NULL,$5,$6,now()) RETURNING ${fields}`,
+        [randomUUID(), body.summary, body.priority, body.callId, body.departmentId ?? null, body.browserStartedAt ?? null]);
       return rows[0];
+    },
+    async endBrowserHandoff({ body }) {
+      await pool.query(`UPDATE swagat_escalations SET browser_ended_at = now()
+        WHERE call_id = $1 AND browser_started_at IS NOT NULL AND browser_ended_at IS NULL`, [body.callId]);
+      return {ok: true};
     },
     async listEscalations({ actor }) {
       if (actor.role === 'supervisor') return (await pool.query(`SELECT ${fields} FROM swagat_escalations ORDER BY case_id`)).rows;
@@ -127,7 +136,7 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
       return record;
     },
     async assignEscalation({ params, body }) {
-      const { rows } = await pool.query(`UPDATE swagat_escalations SET assignee_id = $2, status = 'ASSIGNED'
+      const { rows } = await pool.query(`UPDATE swagat_escalations SET assignee_id = $2, status = 'ASSIGNED', assigned_at = now()
         WHERE case_id = $1 AND status = 'OPEN' AND EXISTS (SELECT 1 FROM swagat_staff WHERE staff_id = $2 AND role = 'triage' AND enabled AND (swagat_escalations.department_id IS NULL OR swagat_escalations.department_id = ANY(coverage_departments)))
         RETURNING ${fields}`, [params.caseId, body.assigneeId]);
       if (rows.length) return rows[0];
@@ -139,7 +148,10 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
     },
     async updateEscalationStatus({ params, actor, body }) {
       const previous = body.status === 'ACCEPTED' ? 'ASSIGNED' : 'ACCEPTED';
-      const { rows } = await pool.query(`UPDATE swagat_escalations SET status = $3 WHERE case_id = $1 AND assignee_id = $2 AND status = $4 RETURNING ${fields}`,
+      const { rows } = await pool.query(`UPDATE swagat_escalations SET status = $3,
+        accepted_at = CASE WHEN $3 = 'ACCEPTED' THEN now() ELSE accepted_at END,
+        resolved_at = CASE WHEN $3 = 'RESOLVED' THEN now() ELSE resolved_at END
+        WHERE case_id = $1 AND assignee_id = $2 AND status = $4 RETURNING ${fields}`,
         [params.caseId, actor.id, body.status, previous]);
       if (rows.length) return rows[0];
       const { rowCount } = await pool.query('SELECT 1 FROM swagat_escalations WHERE case_id = $1 AND assignee_id = $2', [params.caseId, actor.id]);

@@ -20,6 +20,14 @@ test('Care API offers Sunday exceptions, breaks and last-night spillover correct
  const patient=(await api.request('/verification/confirm',{body:{...challenge,code:'123456'}})).data;
  assert.equal((await api.request('/appointments',{token:patient.accessToken,key:'no-emergency-booking',body:{slotId:night[0].slotId,confirmedByPatient:true}})).status,409);
  const general=(await api.request('/slots?doctorId=DOC-001')).data;assert.ok(general.some(s=>s.startsAt.startsWith('2027-01-03')));
+ const fixture=buildCareDataset();
+ const roster=new Map(fixture.sourceRows.map(row=>[row.slot_id,row]));
+ assert.ok(general.every(slot=>roster.get(slot.slotId)?.start_iso===slot.startsAt));
+ const locations=(await api.request('/directory/locations')).data;
+ assert.equal(locations.length,26);
+ assert.deepEqual(locations.find(location=>location.departmentId==='radiology'),{
+   departmentId:'radiology',name:'Radiology & Imaging Center',floor:'First Floor',wing:'South Wing',
+ });
  const registered=await api.request('/patients',{body:{name:'New Fictional Patient',dateOfBirth:'1990-01-01',gender:'undisclosed',mobile:'+12025550190'}});assert.equal(registered.status,201);assert.equal(registered.data.patientId,'200007');
 });
 test('new operations dashboard is served separately and proxy preserves API authorization',async t=>{

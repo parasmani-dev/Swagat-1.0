@@ -47,12 +47,15 @@ export const schemas = {
   DiagnosticCancellation: object({ scope: choice('SCAN', 'REVIEW', 'BOTH'), confirmedByPatient: { const: true }, expectedScanSlotId: string, expectedReviewSlotId: string, reason: { ...string, maxLength: 500 } }, ['scope', 'confirmedByPatient']),
   AppointmentSummary: object({ appointmentId: string, patientId: id, slotId: string, status: choice('CONFIRMED', 'PENDING', 'CANCELLED'), slot: ref('Slot'), kind: choice('CONSULTATION', 'SCAN', 'REVIEW'), diagnosticOrderId: { type: ['string', 'null'] } }),
   EscalationInput: object({
-    summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string, departmentId: string,
+    summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string, departmentId: string, browserStartedAt: timestamp,
   }, ['summary', 'priority', 'callId']),
   Assignment: object({ assigneeId: string }),
   EscalationTransition: object({ status: choice('ACCEPTED', 'RESOLVED') }),
   Escalation: object({ caseId: string, summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'),
-    callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] } }),
+    callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] },
+    ...Object.fromEntries(['browserStartedAt', 'browserEndedAt', 'requestedAt', 'assignedAt', 'acceptedAt', 'resolvedAt']
+      .map(key => [key, { anyOf: [timestamp, { type: 'null' }] }])),
+  }, ['caseId', 'summary', 'priority', 'callId', 'status', 'assigneeId']),
   AppointmentEvent: object({
     eventId: string, type: choice('appointment.confirmed', 'appointment.rescheduled', 'appointment.cancelled'),
     appointmentId: string, patientId: id, occurredAt: timestamp,
@@ -108,6 +111,7 @@ export const operations = [
   ['POST', '/diagnostic-orders/{orderId}/cancel', 'cancelDiagnostic', 'DiagnosticOrder', { auth: 'patient', input: 'DiagnosticCancellation', key: true, postgresOnly: true }],
   ['POST', '/diagnostic-orders/{orderId}/review/reschedule', 'rescheduleDiagnosticReview', 'DiagnosticOrder', { auth: 'patient', input: 'ReviewReschedule', key: true, postgresOnly: true }],
   ['POST', '/escalations', 'createEscalation', 'Escalation', { input: 'EscalationInput', auth: 'service', success: 201 }],
+  ['POST', '/escalations/browser-call-ended', 'endBrowserHandoff', 'VoiceAcknowledgement', { input: 'VoiceCall', auth: 'service' }],
   ['GET', '/escalations/{caseId}/voice-status', 'getVoiceEscalation', 'Escalation', { auth: 'service' }],
   ['GET', '/escalations', 'listEscalations', 'Escalation', { auth: 'staff', array: true }],
   ['GET', '/escalations/{caseId}/callback-contact', 'getCallbackContact', 'NotificationRecipient', { auth: 'triage', postgresOnly: true }],

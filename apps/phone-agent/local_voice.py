@@ -695,11 +695,15 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
             return
         await ws.accept()
         call_id = 'local-' + str(uuid4())
+        started_at = clock().isoformat(timespec='seconds')
+        handoff_task = None
         task = None
         connected = True
         emergency_context = False
         async def handoff(priority):
-            body = {'callId': call_id, 'priority': priority, 'summary': 'Browser caller requested staff assistance.'}
+            nonlocal handoff_task
+            body = {'callId': call_id, 'priority': priority, 'browserStartedAt': started_at,
+                    'summary': 'Browser caller requested staff assistance.'}
             if conversation.department_id:
                 body['departmentId'] = conversation.department_id
             else:
@@ -707,7 +711,8 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                 primary = next((row for row in departments if row['departmentId'] in {'general-medicine', 'general'}), None)
                 if primary:
                     body['departmentId'] = primary['departmentId']
-            return await api.request('/escalations', body=body, token=api.service_token)
+            handoff_task = asyncio.create_task(api.request('/escalations', body=body, token=api.service_token))
+            return await asyncio.shield(handoff_task)
         writer = GroundedAnswers(model.client, model.model) if isinstance(model, OpenAIConversation) else None
         questions = BrowserQuestions(writer, clock)
         booking_model = LocalDateModel(model, questions, clock)
@@ -944,6 +949,12 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                 await conversation.revoke_voice_call()
             except (ApiError, OSError):
                 logger.warning('Voice call revocation failed. The server expiry still applies.')
+            if handoff_task:
+                await asyncio.gather(handoff_task, return_exceptions=True)
+                try:
+                    await api.request('/escalations/browser-call-ended', body={'callId': call_id}, token=api.service_token)
+                except (ApiError, OSError, ValueError):
+                    logger.warning('Could not record browser call end.')
 
     return app
 
