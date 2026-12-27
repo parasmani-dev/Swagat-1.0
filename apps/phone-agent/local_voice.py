@@ -228,8 +228,6 @@ async def local_date_reply(text, conversation, api):
 
 
 def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME)):
-    fixture_path = Path(__file__).resolve().parents[2] / 'fixtures' / 'hospital.json'
-    emergency = json.loads(fixture_path.read_text(encoding='utf-8')).get('emergencyDepartment')
     app = FastAPI()
 
     @app.get('/')
@@ -248,13 +246,23 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME))
         connected = True
         emergency_context = False
         async def handoff(priority):
-            await api.request('/escalations', body={'callId': call_id, 'priority': priority,
-                'summary': 'Local synthetic voice test requested staff assistance.'}, token=api.service_token)
+            body = {'callId': call_id, 'priority': priority, 'summary': 'Browser caller requested staff assistance.'}
+            if conversation.department_id:
+                body['departmentId'] = conversation.department_id
+            else:
+                departments = await api.request('/directory/departments')
+                primary = next((row for row in departments if row['departmentId'] in {'general-medicine', 'general'}), None)
+                if primary:
+                    body['departmentId'] = primary['departmentId']
+            return await api.request('/escalations', body=body, token=api.service_token)
         writer = GroundedAnswers(model.client, model.model) if isinstance(model, OpenAIConversation) else None
         questions = HospitalQuestions(writer)
         conversation = Conversation(api, LocalDateModel(model, questions), call_id, handoff, questions=questions)
 
         async def send_reply(text):
+            if conversation.state == 'pin':
+                await ws.send_json({'type': 'pin_required', 'text': text})
+                return
             generation = conversation.generation
             audio = await speech.synthesize(text, conversation.language)
             if connected and generation == conversation.generation:
@@ -288,7 +296,10 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME))
                                  'is it open': 'Is Emergency open?',
                                  'is it open now': 'Is Emergency open now?'}
                     enquiry = followups.get(normalized(text), text)
-                result = emergency_reply(enquiry, emergency, clock()) if emergency else None
+                result = None
+                if emergency_reply(enquiry, None, clock()):
+                    emergency = await api.request('/directory/emergency')
+                    result = emergency_reply(enquiry, emergency, clock())
                 emergency_context = result is not None
                 if result:
                     conversation.language, reply = result
@@ -333,6 +344,8 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME))
                 if message['type'] == 'websocket.disconnect':
                     break
                 if message.get('bytes') is not None:
+                    if conversation.state == 'pin':
+                        continue
                     audio = message['bytes']
                     if not 0 < len(audio) <= MAX_AUDIO_BYTES or len(audio) % 2:
                         await ws.send_json({'type': 'error', 'message': 'Record at most 20 seconds of speech.'})
@@ -342,7 +355,16 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME))
                     task = asyncio.create_task(respond(audio))
                 elif message.get('text'):
                     event = json.loads(message['text'])
-                    if event.get('type') == 'interrupt':
+                    if event.get('type') == 'private_pin' and conversation.state == 'pin':
+                        pin = event.pop('pin', None)
+                        if isinstance(pin, str):
+                            try:
+                                await send_reply(await conversation.verify_private_pin(pin))
+                            except Exception:
+                                await ws.send_json({'type': 'pin_required', 'text': 'Private verification is temporarily unavailable.'})
+                            finally:
+                                del pin
+                    elif event.get('type') == 'interrupt':
                         if not task or task.done() or conversation.state == 'confirm':
                             conversation.interrupt()
                     elif event.get('type') == 'played' and isinstance(event.get('generation'), int):
@@ -355,6 +377,10 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME))
             if task and not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+            try:
+                await conversation.revoke_voice_call()
+            except (ApiError, OSError):
+                logger.warning('Voice call revocation failed. The server expiry still applies.')
 
     return app
 

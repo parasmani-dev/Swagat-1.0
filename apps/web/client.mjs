@@ -51,7 +51,8 @@ export function createPatientApi({ baseUrl, accessToken, fetcher } = {}) {
 export function createPatientAuthApi({ baseUrl, fetcher } = {}) {
   const request = createApiClient({ baseUrl, fetcher });
   return {
-    signIn: (patientId) => request('/patient-sessions', { method: 'POST', body: { patientId } }),
+    startVerification: (patientId) => request('/verification/challenges', { method: 'POST', body: { patientId } }),
+    confirmVerification: (challengeId, code) => request('/verification/confirm', { method: 'POST', body: { challengeId, code } }),
   };
 }
 

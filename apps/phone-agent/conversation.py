@@ -5,9 +5,9 @@ import re
 import unicodedata
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
-from datetime import datetime
+from datetime import datetime, timedelta
 from hospital_vocabulary import department_for, is_booking_request
 
 
@@ -23,11 +23,13 @@ class SwagatApi:
         self.base_url = base_url.rstrip('/')
         self.service_token = service_token
 
-    async def request(self, path, *, body=None, token=None, key=None):
+    async def request(self, path, *, body=None, token=None, key=None, voice_call=None):
         def send():
             headers = {'Accept': 'application/json'}
             if token:
                 headers['Authorization'] = 'Bearer ' + token
+            if voice_call:
+                headers['X-Swagat-Voice-Call'] = voice_call
             if key:
                 headers['Idempotency-Key'] = key
             data = None if body is None else json.dumps(body).encode()
@@ -220,6 +222,10 @@ class Conversation:
         self.state = 'intent'
         self.language = 'en'
         self.token = None
+        self.patient_id = None
+        self.voice_call = None
+        self.diagnostic_order = None
+        self.diagnostic_pairs = {}
         self.doctors = []
         self.departments = []
         self.department_id = None
@@ -253,10 +259,13 @@ class Conversation:
 
     async def escalate(self, urgent=False):
         if not self.case_requested and not self.closed:
+            result = await self.handoff('EMERGENCY' if urgent else 'ROUTINE')
             self.case_requested = True
             self.state = 'handoff'
             self.selected = None
-            await self.handoff('EMERGENCY' if urgent else 'ROUTINE')
+            if isinstance(result, dict) and result.get('status') == 'OPEN':
+                return {'en': 'Your request is in the staff queue.', 'hi': 'आपका अनुरोध स्टाफ की कतार में दर्ज है।',
+                        'hinglish': 'Aapki request staff ki queue mein darj ho gayi hai.'}[self.language]
         return self.say('urgent' if urgent else 'staff')
 
     async def handle(self, text):
@@ -269,7 +278,36 @@ class Conversation:
             except (ApiError, OSError, TimeoutError, ValueError):
                 return self.say('failed')
 
+    async def verify_private_pin(self, pin):
+        async with self.lock:
+            if self.closed or self.state != 'pin' or not re.fullmatch(r'[0-9]{6,12}', pin):
+                return 'Enter your private PIN using the keypad.'
+            try:
+                if not self.voice_call:
+                    result = await self.api.request('/voice/calls', token=self.api.service_token)
+                    self.voice_call = result['callId']
+                result = await self.api.request('/voice/verify', token=self.api.service_token,
+                                                body={'callId': self.voice_call, 'patientId': self.patient_id, 'pin': pin})
+                self.departments = await self.api.request('/directory/departments')
+                self.doctors = await self.api.request('/directory/doctors')
+            except ApiError as error:
+                if error.status == 429:
+                    return 'Too many attempts. Contact reception or try again after the cooldown.'
+                if error.status == 401:
+                    return 'Verification failed. Check your PIN, or start a new call if this one has expired.'
+                return self.say('failed')
+            self.token = result['accessToken']
+            self.patient_id = None
+            self.state = 'doctor'
+            return self.say('verified')
+
+    async def revoke_voice_call(self):
+        if self.voice_call:
+            await self.api.request('/voice/end', body={'callId': self.voice_call}, token=self.api.service_token)
+
     async def _handle(self, text):
+        if self.state == 'pin':
+            return 'Enter your private PIN using the keypad.'
         phrase = normalized(text)
         general_help = {'help', 'i need help', 'i want help', 'can you help me', 'help me', 'मुझे मदद चाहिए', 'मदद चाहिए', 'मुझे सहायता चाहिए', 'मदद करो', 'mujhe madad chahiye', 'madad chahiye', 'mujhe help chahiye', 'help chahiye'}
         if phrase in general_help:
@@ -287,19 +325,9 @@ class Conversation:
             if digits:
                 if re.search(r'[\u0900-\u097f]', text):
                     self.language = 'hi'
-                try:
-                    result = await self.api.request('/patient-sessions', body={'patientId': digits})
-                except ApiError as error:
-                    if error.status == 404:
-                        return {'en': 'That patient ID was not found. Please say your patient ID again.', 'hi': 'यह मरीज आईडी नहीं मिली। कृपया अपना मरीज आईडी फिर बताइए।', 'hinglish': 'Ye patient ID nahi mili. Please apna patient ID phir batayein.'}[self.language]
-                    raise
-                if self.closed:
-                    return None
-                self.token = result['accessToken']
-                self.departments = await self.api.request('/directory/departments')
-                self.doctors = await self.api.request('/directory/doctors')
-                self.state = 'doctor'
-                return self.say('verified')
+                self.patient_id = digits
+                self.state = 'pin'
+                return {'en': 'Enter your private PIN using the keypad.', 'hi': 'अपना निजी पिन कीपैड से दर्ज करें।', 'hinglish': 'Apna private PIN keypad se enter karein.'}[self.language]
             phrase = normalized(text)
             if re.search(r'\b(?:emergency|urgent help|ambulance|urgent assistance)\b|आपातकाल|तुरंत मदद', phrase):
                 return await self.escalate(True)
@@ -370,12 +398,20 @@ class Conversation:
         if action in {'medical', 'unsupported'}:
             return {'en': 'I can help with appointment booking. Would you like to speak to staff?', 'hi': 'मैं अपॉइंटमेंट बुक करने में मदद कर सकता हूँ। क्या आप स्टाफ से बात करना चाहेंगे?', 'hinglish': 'Main appointment booking mein help kar sakta hoon. Kya aap staff se baat karna chahenge?'}[self.language]
         if action == 'book':
+            self.diagnostic_order = None
+            self.diagnostic_pairs.clear()
             self.state = 'id' if not self.token else 'doctor'
             return self.say('id' if not self.token else 'verified')
         if action == 'department':
             department = next((d for d in self.departments if d['departmentId'] == decision.get('departmentId')), None)
             if not department:
                 return self.say('repeat')
+            if department['departmentId'] in {'emergency-doctors', 'emergency'}:
+                return 'The Emergency Department accepts walk-ins around the clock.'
+            if department['departmentId'] == 'radiology':
+                return await self.offer_diagnostic()
+            self.diagnostic_order = None
+            self.diagnostic_pairs.clear()
             self.department_id = department['departmentId']
             self.doctors = await self.api.request('/directory/doctors?' + urlencode({'departmentId': self.department_id}))
             self.doctor_id = self.selected_date = self.selected = None
@@ -389,10 +425,17 @@ class Conversation:
             doctor = next((d for d in self.doctors if d['doctorId'] == decision.get('doctorId')), None)
             if not doctor:
                 return self.say('repeat')
+            if doctor['departmentId'] in {'emergency-doctors', 'emergency'}:
+                return 'The Emergency Department accepts walk-ins around the clock.'
+            if doctor['departmentId'] == 'radiology':
+                return await self.offer_diagnostic(doctor['doctorId'])
+            self.diagnostic_order = None
+            self.diagnostic_pairs.clear()
             self.selected = None
             self.selected_date = None
             self.readback_complete = False
             self.doctor_id = doctor['doctorId']
+            self.department_id = doctor['departmentId']
             self.state = 'date'
             self.slots = await self.api.request('/slots?' + urlencode({'doctorId': self.doctor_id}))
             self.offered_slots = []
@@ -402,7 +445,7 @@ class Conversation:
             return f"{doctor['name']}. {question}"
         if action == 'date':
             date = decision.get('date')
-            if not self.doctor_id or not date:
+            if (not self.doctor_id and not self.diagnostic_order) or not date:
                 return self.say('repeat')
             if date == 'earliest':
                 if not self.slots:
@@ -456,6 +499,10 @@ class Conversation:
         self.offered_slots = sorted((s for s in self.slots if s['startsAt'].startswith(date or '')), key=lambda s: s['startsAt'])[:3]
         if not self.offered_slots:
             return self.say('none')
+        if self.diagnostic_order:
+            return 'Available scan and review pairs. ' + '. '.join(
+                f"Option {index}. {self.diagnostic_description(slot)}"
+                for index, slot in enumerate(self.offered_slots, 1)) + '. Which option would you prefer?'
         doctor = next(d['name'] for d in self.doctors if d['doctorId'] == self.offered_slots[0]['doctorId'])
         from datetime import datetime
         day = datetime.fromisoformat(self.offered_slots[0]['startsAt']).strftime('%d %B %Y')
@@ -471,7 +518,47 @@ class Conversation:
 
     def readback(self):
         question = {'en': 'Do you confirm this appointment?', 'hi': 'क्या आप इस अपॉइंटमेंट की पुष्टि करते हैं?', 'hinglish': 'Kya aap ye appointment confirm karte hain?'}
+        if self.diagnostic_order:
+            return self.diagnostic_description(self.selected) + '. Do you confirm both appointments?'
         return self.describe(self.selected) + '. ' + question[self.language]
+
+    def diagnostic_description(self, scan):
+        review, ready = self.diagnostic_pairs[scan['slotId']]
+        return f"Scan with {self.describe(scan)}. Estimated report time {ready:%d %B, %I:%M %p} IST. Review with {self.describe(review)}"
+
+    async def offer_diagnostic(self, doctor_id=None):
+        self.interrupt()
+        self.state, self.selected, self.offered_slots = 'doctor', None, []
+        self.diagnostic_order, self.diagnostic_pairs = None, {}
+        orders = await self.api.request('/diagnostic-orders', token=self.token, voice_call=self.voice_call)
+        eligible = [order for order in orders if not order.get('scan') and not order.get('review')
+                    and order.get('report', {}).get('status') == 'ORDERED']
+        if len(eligible) != 1:
+            return ('I found no unbooked scan order. Please contact reception.' if not eligible
+                    else 'You have multiple scan orders. Please select the order in the patient portal.')
+        order_path = '/diagnostic-orders/' + quote(eligible[0]['orderId'], safe='')
+        slots = await self.api.request(order_path + '/slots', token=self.token, voice_call=self.voice_call)
+        self.doctors = await self.api.request('/directory/doctors')
+        known = {doctor['doctorId'] for doctor in self.doctors}
+        eligible_review_doctors = {d['doctorId'] for d in self.doctors if d['departmentId'] not in {'emergency', 'emergency-doctors'}}
+        reviews = sorted((s for s in slots if s['serviceId'] == 'review' and s['doctorId'] in eligible_review_doctors),
+                         key=lambda s: datetime.fromisoformat(s['startsAt']))
+        pairs = {}
+        scans = []
+        for scan in slots:
+            if scan['serviceId'] != 'scan' or scan['doctorId'] not in known or (doctor_id and scan['doctorId'] != doctor_id):
+                continue
+            ready = datetime.fromisoformat(scan['endsAt']) + timedelta(minutes=120)
+            review = next((s for s in reviews if datetime.fromisoformat(s['startsAt']) >= ready + timedelta(minutes=30)), None)
+            if review:
+                pairs[scan['slotId']] = (review, ready)
+                scans.append(scan)
+        self.diagnostic_order, self.diagnostic_pairs = order_path, pairs
+        self.department_id = 'radiology'
+        self.doctor_id, self.selected, self.selected_date = None, None, None
+        self.readback_complete = False
+        self.state, self.slots = 'slots', scans
+        return self.slot_options()
 
     async def book(self):
         slot = self.selected
@@ -480,13 +567,28 @@ class Conversation:
         self.state = 'booking'
         self.readback_complete = False
         self.selected = None
+        path = '/appointments'
+        body = {'slotId': slot['slotId'], 'confirmedByPatient': True}
+        if self.diagnostic_order:
+            review, ready = self.diagnostic_pairs[slot['slotId']]
+            path = self.diagnostic_order + '/book'
+            body = {'scanSlotId': slot['slotId'], 'reviewSlotId': review['slotId'],
+                    'expectedReadyAt': ready.isoformat(), 'confirmedByPatient': True}
         for _ in range(2):
             if self.closed:
                 return None
             try:
-                result = await self.api.request('/appointments', body={'slotId': slot['slotId'], 'confirmedByPatient': True}, token=token, key=key)
+                result = await self.api.request(path, body=body, token=token, key=key, voice_call=self.voice_call)
             except ApiError as error:
+                if error.status == 403:
+                    self.token = None
+                    await self.revoke_voice_call()
+                    self.voice_call = None
+                    self.state = 'id'
+                    return self.say('id')
                 if error.code == 'SLOT_UNAVAILABLE':
+                    if self.diagnostic_order:
+                        return self.say('unavailable') + ' ' + await self.offer_diagnostic()
                     self.state = 'slots'
                     self.slots = await self.api.request('/slots?' + urlencode({'doctorId': slot['doctorId']}))
                     return self.say('unavailable') + ' ' + self.slot_options(self.selected_date)
@@ -496,6 +598,10 @@ class Conversation:
                 continue
             else:
                 self.state = 'done'
+                if self.diagnostic_order:
+                    booked = all((result.get(kind) or {}).get('status') == 'CONFIRMED' and
+                                 result[kind].get('slotId') == body[kind + 'SlotId'] for kind in ('scan', 'review'))
+                    return 'Your scan and review are confirmed.' if booked else self.say('unknown')
                 return self.say('booked') if result.get('status') == 'CONFIRMED' and result.get('slotId') == slot['slotId'] else self.say('unknown')
         self.state = 'done'
         return self.say('unknown')

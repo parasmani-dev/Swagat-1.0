@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { activeFixture as fixture } from './hospital/active-fixture.mjs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { makeOpenApi, operations, validateInput } from '../../packages/contracts/index.mjs';
-import { publicSlot } from './hospital/slot-eligibility.mjs';
-import { createRollingConsultationSlots, localDate, rollingSlotEligibility } from './hospital/rolling-slots.mjs';
+import { slotEligibility, publicSlot } from './hospital/slot-eligibility.mjs';
 
-const fixture = JSON.parse(readFileSync(new URL('../../fixtures/hospital.json', import.meta.url), 'utf8'));
 const routes = operations.map(([method, path, operation, optionsSchema, options]) => ({
   method, operation, options, pattern: new RegExp('^/v1' + path.replace(/\{(\w+)\}/g, '(?<$1>[^/]+)') + '$'),
 }));
@@ -27,34 +25,25 @@ function json(response, status, value) {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   response.end(JSON.stringify(value));
 }
-async function bodyFrom(request) {
+async function bodyFrom(request,limit=8192) {
   let length = 0;
   const chunks = [];
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 8192) reject(400, 'INPUT_TOO_LARGE', 'Request exceeds 8 KB.');
+    if (length > limit) reject(400, 'INPUT_TOO_LARGE', 'Request exceeds the allowed size.');
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString()); }
   catch { return reject(400, 'INVALID_JSON', 'Send a JSON object.'); }
 }
 
-export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now(), rollingDates = false } = {}) {
-  const { patients, staff, departments, doctors, slots: sourceSlots } = structuredClone(fixture);
-  let slots = sourceSlots;
-  let slotDate;
-  const reservedSlots = new Map();
-  function currentSlots(now) {
-    if (rollingDates && localDate(now) !== slotDate) {
-      slotDate = localDate(now);
-      slots = createRollingConsultationSlots(sourceSlots, now);
-    }
-    return slots;
-  }
+export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now() } = {}) {
+  const { patients, staff, departments, doctors, slots } = structuredClone(fixture);
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
-  const appointments = new Map((rollingDates ? [] : fixture.scenarios.flatMap(s => s.appointments)).map(
+  const appointments = new Map(fixture.scenarios.flatMap(s => s.appointments).map(
     ({ appointmentId, patientId, slotId, status }) => [appointmentId, { appointmentId, patientId, slotId, status }],
   ));
+  const challenges = new Map();
   const sessions = new Map();
   const cases = new Map();
   const caseDepartments = new Map();
@@ -62,16 +51,16 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   const receipts = new Map();
   const notificationClaims = new Map();
   const events = [];
-  let nextPatient = 100001 + patients.length;
+  let nextPatient = Math.max(100000,...patients.map(p=>Number(p.patientId)))+1;
 
   async function authenticate(request, role) {
     if (!role) return null;
     const match = request.headers.authorization?.match(/^Bearer (.+)$/);
     if (!match) reject(401, 'AUTH_REQUIRED', 'Bearer token required.');
     const token = match[1];
-    if (scheduling?.authenticate) return scheduling.authenticate(token, role);
+    if (scheduling?.authenticate) return scheduling.authenticate(token, role, request.headers['x-swagat-voice-call']);
     const assigned = staff.find(member => member.token === token);
-    if (role === 'patient' && sessions.get(token)?.expiresAt > Date.now()) return { id: sessions.get(token).patientId, role };
+    if (role === 'patient' && sessions.has(token)) return { id: sessions.get(token), role };
     if (role === 'service' && token === 'mock-service') return { id: 'mock-service', role };
     if (assigned && (role === assigned.role || role === 'staff')) {
       return { id: assigned.staffId, role: assigned.role };
@@ -83,10 +72,14 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     if (!appointment || appointment.patientId !== actor.id) reject(404, 'NOT_FOUND', 'Record unavailable.');
     return appointment;
   }
-  function reserved(slotId) {
-    return [...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
+  function available(slotId) {
+    return slots.some(slot => slot.slotId === slotId && slotEligibility(slot, clock()) === 'available') &&
+      ![...appointments.values()].some(item => item.slotId === slotId && item.status !== 'CANCELLED');
   }
   function saveAppointment({ request, actor, body, params, operation }) {
+    if (slots.some(slot => slot.slotId === body.slotId && slot.departmentId === 'emergency-doctors')) {
+      reject(409, 'SLOT_UNAVAILABLE', 'Emergency duty shifts cannot be booked.');
+    }
     const key = request.headers['idempotency-key'];
     if (typeof key !== 'string' || !key.trim() || key.length > 200) {
       reject(400, 'REQUEST_KEY_REQUIRED', 'Supply an Idempotency-Key header of up to 200 characters.');
@@ -100,9 +93,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     const reschedule = operation === 'rescheduleAppointment';
     const existing = reschedule ? ownAppointment(params.appointmentId, actor) : null;
     if (existing?.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'A cancelled appointment cannot be rescheduled. Book a new appointment.');
-    const now = clock();
-    const slot = currentSlots(now).find(item => item.slotId === body.slotId);
-    if (!slot || rollingSlotEligibility(slot, now) !== 'available' || (reserved(slot.slotId) && existing?.slotId !== slot.slotId)) {
+    if (!slots.some(slot => slot.slotId === body.slotId && slotEligibility(slot, clock()) === 'available') || (!available(body.slotId) && existing?.slotId !== body.slotId)) {
       reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
     }
     const result = {
@@ -110,7 +101,6 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       patientId: actor.id, slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
     };
     appointments.set(result.appointmentId, result);
-    if (rollingDates) reservedSlots.set(slot.slotId, slot);
     requests.set(scope, { slotId: body.slotId, result });
     if (existing?.slotId !== body.slotId) events.push({
       eventId: randomUUID(), type: reschedule ? 'appointment.rescheduled' : 'appointment.confirmed',
@@ -139,23 +129,48 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       patientRecords.set(patientId, { ...body, patientId, whatsappOptIn: false });
       return { patientId, name: body.name };
     },
-    signInPatient({ body }) {
-      if (!patientRecords.has(body.patientId)) reject(404, 'PATIENT_UNAVAILABLE', 'Patient ID unavailable.');
+    startVerification({ body }) {
+      const challengeId = randomUUID();
+      challenges.set(challengeId, { patientId: body.patientId, attempts: 0, expiresAt: Date.now() + 300_000 });
+      return { challengeId };
+    },
+    verifyPatient({ body }) {
+      const challenge = challenges.get(body.challengeId);
+      if (!challenge || challenge.expiresAt <= Date.now()) reject(401, 'VERIFICATION_FAILED', 'Start a new challenge.');
+      if (challenge.attempts >= 3) reject(429, 'TOO_MANY_ATTEMPTS', 'Start a new challenge.');
+      challenge.attempts++;
+      if (body.code !== '123456' || !patientRecords.has(challenge.patientId)) {
+        reject(401, 'VERIFICATION_FAILED', 'Verification failed.');
+      }
+      challenges.delete(body.challengeId);
       const accessToken = randomUUID();
-      sessions.set(accessToken, { patientId: body.patientId, expiresAt: Date.now() + 3600000 });
-      return { accessToken, patientId: body.patientId };
+      sessions.set(accessToken, challenge.patientId);
+      return { accessToken, patientId: challenge.patientId };
+    },
+    getEmergencyDirectory() {
+      const emergency = fixture.directory?.find(record => record.department_slug === 'emergency-doctors');
+      if (!emergency) {
+        const legacy = fixture.emergencyDepartment;
+        if (!legacy) reject(404, 'NOT_FOUND', 'Emergency directory unavailable.');
+        return { location: legacy.location, operatingHours: legacy.operatingHours, onDuty: [] };
+      }
+      const now = clock();
+      const ids = new Set(fixture.doctorSessions.filter(session => session.departmentId === 'emergency-doctors' &&
+        Date.parse(session.startsAt) <= now && now < Date.parse(session.endsAt)).map(session => session.doctorId));
+      return {
+        location: emergency.name + ', ' + emergency.floor_label + ', ' + emergency.zone_wing,
+        operatingHours: '24/7',
+        onDuty: fixture.doctors.filter(doctor => ids.has(doctor.doctorId)).map(doctor => doctor.name),
+      };
     },
     listDepartments: () => departments.map(({ departmentId, name }) => ({ departmentId, name })),
     listDoctors: ({ url }) => doctors.filter(doctor =>
       !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')).map(({ doctorId, departmentId, name }) => ({ doctorId, departmentId, name })),
-    listSlots({ url }) {
-      const now = clock();
-      return currentSlots(now).filter(slot => rollingSlotEligibility(slot, now) === 'available' && !reserved(slot.slotId) &&
-        (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot);
-    },
+    listSlots: ({ url }) => slots.filter(slot => available(slot.slotId) &&
+      (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot),
     listAppointments({ actor }) {
       return [...appointments.values()].filter(item => item.patientId === actor.id).map(item => ({ ...item,
-        slot: reservedSlots.get(item.slotId) ?? sourceSlots.find(slot => slot.slotId === item.slotId), kind: 'CONSULTATION', diagnosticOrderId: null }));
+        slot: slots.find(slot => slot.slotId === item.slotId), kind: 'CONSULTATION', diagnosticOrderId: null }));
     },
     cancelAppointment({ request, actor, params, body }) {
       const key = request.headers['idempotency-key'];
@@ -171,7 +186,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       if (body.expectedSlotId && body.expectedSlotId !== appointment.slotId) reject(409, 'APPOINTMENT_CHANGED', 'Refresh the appointment and confirm cancellation again.');
       const result = { ...appointment, status: 'CANCELLED' };
       if (appointment.status !== 'CANCELLED') {
-        const slot = reservedSlots.get(appointment.slotId) ?? sourceSlots.find(item => item.slotId === appointment.slotId);
+        const slot = slots.find(item => item.slotId === appointment.slotId);
         if (!slot || Date.parse(slot.startsAt) <= clock()) reject(409, 'APPOINTMENT_STARTED', 'Contact hospital staff to cancel this appointment.');
         appointments.set(result.appointmentId, result);
         events.push({ eventId: randomUUID(), type: 'appointment.cancelled', appointmentId: result.appointmentId, patientId: actor.id, occurredAt: new Date().toISOString() });
@@ -194,6 +209,11 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       if (actor.role === 'supervisor') return [...cases.values()];
       if (actor.role === 'triage') return [...cases.values()].filter(item => item.assigneeId === actor.id);
       return reject(403, 'FORBIDDEN', 'This role cannot view triage cases.');
+    },
+    getVoiceEscalation({ params }) {
+      const record = cases.get(params.caseId);
+      if (!record) reject(404, 'NOT_FOUND', 'Case unavailable.');
+      return record;
     },
     assignEscalation({ params, body }) {
       const item = find(cases, params.caseId);
@@ -246,17 +266,6 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
-      const portalOrigins = [`http://127.0.0.1:${Number(process.env.WEB_PORT ?? 4173)}`, `http://localhost:${Number(process.env.WEB_PORT ?? 4173)}`];
-      if (portalOrigins.includes(request.headers.origin)) {
-        response.setHeader('Access-Control-Allow-Origin', request.headers.origin);
-        response.setHeader('Vary', 'Origin');
-        if (request.method === 'OPTIONS') {
-          response.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
-          response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key');
-          return response.writeHead(204).end();
-        }
-      }
-
       if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode, ok: true });
       if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, makeOpenApi());
       for (const { method, operation, options, pattern } of routes) {
@@ -266,7 +275,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         const params = match.groups ?? {};
         if (params.patientId && !/^\d+$/.test(params.patientId)) reject(400, 'INVALID_INPUT', 'Patient ID must contain digits only.');
         if (options.query && url.searchParams.has(options.query) && !url.searchParams.get(options.query).trim()) reject(400, 'INVALID_INPUT', 'Query value cannot be empty.');
-        const body = options.input ? await bodyFrom(request) : undefined;
+        const body = options.input ? await bodyFrom(request,['validateSchedule','syncSchedule'].includes(operation)?2200000:8192) : undefined;
         const problem = options.input && validateInput(options.input, body);
         if (problem) reject(400, 'INVALID_INPUT', problem);
         const handler = scheduling?.[operation] ?? handlers[operation];
@@ -284,17 +293,20 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   });
 }
 
-export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', staff = fixture.staff, clock = () => Date.now() } = {}) {
+export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now() } = {}) {
   const { createPostgresScheduling } = await import('./persistence/postgres-scheduling.mjs');
-  const { createPostgresAccess } = await import('./persistence/postgres-access.mjs');
+  const { createPostgresAccess, createDemoVerificationProvider } = await import('./persistence/postgres-access.mjs');
   if (!pool && !connectionString) throw new Error('DATABASE_URL is required');
   const ownedPool = !pool;
   if (!pool) {
     const { Pool } = await import('pg');
-    pool = new Pool({ connectionString });
+    const schema=process.env.SWAGAT_DATABASE_SCHEMA??(fixture.hospital?.profile==='care'?'swagat_care':null);
+    if(schema&&!/^[a-z][a-z0-9_]{0,62}$/.test(schema))throw new Error('Invalid SWAGAT_DATABASE_SCHEMA');
+    if(schema){const setup=new Pool({connectionString});try{await setup.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);}finally{await setup.end();}}
+    pool = new Pool({ connectionString,...(schema?{options:`-c search_path=${schema}`}:{}) });
   }
   try {
-    const access = createPostgresAccess(pool, { serviceToken, reject });
+    const access = createPostgresAccess(pool, { provider: verificationProvider ?? createDemoVerificationProvider(), serviceToken, receptionPinToken, reject });
     const { diagnosticSlots } = await import('./hospital/synthetic-fixtures.mjs');
     const { createSyntheticHospitalAdapter } = await import('./hospital/synthetic-adapter.mjs');
     const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
@@ -305,7 +317,9 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     const reportDelays = createReportDelayNotifications(pool, reject);
     const { createAppointmentNotifications } = await import('./persistence/appointment-notifications.mjs');
     const appointmentNotifications = createAppointmentNotifications(pool, reject);
-    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications }, mode: 'postgres' });
+    const {createScheduleAllocations}=await import('./hospital/schedule-allocations.mjs');
+    const sheet=createScheduleAllocations(pool,reject);
+    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications,...sheet }, mode: 'postgres' });
     if (ownedPool) server.once('close', () => pool.end());
     return server;
   } catch (error) {
@@ -315,6 +329,6 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.MOCK_API_PORT ?? 4100);
-  const server = process.env.DATABASE_URL ? await createPostgresApi() : createMockApi({ rollingDates: process.env.SWAGAT_DEMO_ROLLING_DATES !== '0' });
+  const server = process.env.DATABASE_URL ? await createPostgresApi() : createMockApi();
   server.listen(port, '127.0.0.1', () => console.log('Swagat API on http://127.0.0.1:' + port));
 }

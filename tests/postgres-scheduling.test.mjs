@@ -19,10 +19,10 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     await admin.end();
   });
-  async function start() {
+  async function start(verificationProvider) {
     const pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
     pools.push(pool);
-    const server = await createPostgresApi({ pool });
+    const server = await createPostgresApi({ pool, verificationProvider });
     servers.push(server);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -37,8 +37,9 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     };
   }
   async function verify(api, patientId) {
-    const session = await api('/patient-sessions', { patientId });
-    assert.equal(session.status, 201);
+    const challenge = await api('/verification/challenges', { patientId });
+    const session = await api('/verification/confirm', { challengeId: challenge.data.challengeId, code: '123456' });
+    assert.equal(session.status, 200);
     return session.data.accessToken;
   }
   const apis = [await start(), await start()];
@@ -88,18 +89,42 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
   assert.equal(retries[0].status, 201);
   assert.deepEqual(retries[0], retries[1]);
   assert.equal((await events()).data.length, 3);
-  await t.test('patient-ID sign-in and shared session access', async () => {
-    const first = await start();
-    const second = await start();
-    const session = await first('/patient-sessions', { patientId: registered.data.patientId });
-    assert.equal(session.status, 201);
-    assert.equal(session.data.patientId, registered.data.patientId);
-    assert.equal((await second('/diagnostic-orders', undefined, session.data.accessToken)).status, 200);
-    assert.equal((await first('/patient-sessions', { patientId: '999999' })).status, 404);
-    assert.equal((await first('/patient-sessions', { patientId: 'bad' })).status, 400);
-    assert.equal((await first('/patient-sessions', { patientId: registered.data.patientId, code: 'extra' })).status, 400);
+  await t.test('verification provider, single-use challenges, and shared session access', async () => {
+    const calls = [];
+    const provider = {
+      async start({ mobile, challengeId }) { calls.push({ mobile, challengeId }); return 'provider-' + challengeId; },
+      async verify({ mobile, reference, code }) { return mobile === '+12025550199' && reference.startsWith('provider-') && code === '654321'; },
+    };
+    const first = await start(provider);
+    const second = await start(provider);
+    const challenge = await first('/verification/challenges', { patientId: registered.data.patientId });
+    assert.equal(calls[0].mobile, '+12025550199');
+    const input = { challengeId: challenge.data.challengeId, code: '654321' };
+    assert.equal((await first('/verification/confirm', { ...input, code: '123456' })).status, 401);
+    assert.equal((await restarted('/verification/confirm', { ...input, code: '123456' })).status, 401);
+    const confirmations = await Promise.all([first, second].map(api => api('/verification/confirm', input)));
+    assert.deepEqual(confirmations.map(item => item.status).sort(), [200, 401]);
+    const session = confirmations.find(item => item.status === 200).data;
+    assert.equal((await restarted('/diagnostic-orders', undefined, session.accessToken)).status, 200);
+    assert.equal((await first('/verification/confirm', input)).status, 401);
+    const locked = await first('/verification/challenges', { patientId: registered.data.patientId });
+    for (let attempt = 0; attempt < 3; attempt++) assert.equal((await first('/verification/confirm', { challengeId: locked.data.challengeId, code: '111111' })).status, 401);
+    assert.equal((await second('/verification/confirm', { challengeId: locked.data.challengeId, code: '654321' })).status, 429);
+    const unknown = await first('/verification/challenges', { patientId: '999999' });
+    assert.equal(unknown.status, 201);
+    assert.equal((await second('/verification/confirm', { challengeId: unknown.data.challengeId, code: '654321' })).status, 401);
+    assert.equal(calls.length, 2);
+    const broken = await start({ async start() { throw new Error('provider unavailable'); }, async verify() { return true; } });
+    const failed = await broken('/verification/challenges', { patientId: registered.data.patientId });
+    assert.equal(failed.status, 201);
+    assert.equal((await broken('/verification/confirm', { challengeId: failed.data.challengeId, code: '654321' })).status, 401);
+    const expiry = await first('/verification/challenges', { patientId: registered.data.patientId });
+    assert.equal(expiry.status, 201);
+    await admin.query(`UPDATE ${schema}.swagat_verification_challenges SET expires_at = now() - interval '1 second' WHERE challenge_id = $1`, [expiry.data.challengeId]);
+    assert.equal((await first('/verification/confirm', { challengeId: expiry.data.challengeId, code: '654321' })).status, 401);
+    assert.equal((await first('/verification/challenges', { patientId: registered.data.patientId })).status, 429);
     await admin.query(`UPDATE ${schema}.swagat_sessions SET expires_at = now() - interval '1 second' WHERE patient_id = $1`, [registered.data.patientId]);
-    assert.equal((await second('/diagnostic-orders', undefined, session.data.accessToken)).status, 403);
+    assert.equal((await restarted('/diagnostic-orders', undefined, session.accessToken)).status, 403);
   });
   await t.test('persistent staff permissions and atomic escalation ownership', async () => {
     const created = await apis[0]('/escalations', { summary: 'Synthetic emergency', priority: 'EMERGENCY', callId: 'test-call' }, 'mock-service');

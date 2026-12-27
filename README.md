@@ -1,5 +1,9 @@
 # Swagat 1.0
 
+**Current hospital profile: Swagat Care Hospital.** Start with the [new dashboard, patient roster and Google Sheets CSV workflow](docs/swagat-care-setup.md). It uses 16 doctors, 3,162 supplied slots and fresh fictional patient IDs `200001`–`200006`. The operations dashboard is `/hospital` on this repository's web server (default port 4173), not the older Round 2 app on port 3000. PostgreSQL-backed CSV sync and existing booking tools share the same schedule.
+
+The older `100001`/`DR001`/2030 examples below describe the explicitly isolated `legacy-test` regression profile. They are retained as historical test/integration instructions; use the linked Care guide for the new dataset. No deployment or Meta callback change is included.
+
 ## Project documents
 
 - [PRD](docs/PRD.md) — product scope, journeys, and safety requirements
@@ -225,7 +229,7 @@ The response flags `reviewNeedsReschedule` if the review precedes the expected r
 
 ### Synthetic patient-ID sign-in
 
-The voice agent and portal submit an existing numeric patient ID to `POST /v1/patient-sessions`. A known ID returns a bearer session valid for one hour. Unknown IDs are rejected. The backend continues checking session ownership and staff/service roles. Patient-ID-only sign-in is for local synthetic data; real patient deployment requires an independently verified identity method.
+The portal uses its challenge and confirmation flow. The local voice agent verifies an existing patient ID and a privately entered PIN against PostgreSQL. Reception must confirm the patient's identity before enrolling or resetting their PIN. Voice access expires and is revoked when the call ends. See [the Care voice setup](docs/swagat-care-setup.md#browser-voice-verification).
 
 ### Report delays after the original call
 
@@ -317,4 +321,4 @@ For live comparison, use identical English, Hindi and Hinglish booking and hando
 
 ### Rolling demo appointment dates
 
-The mock API entry point now places consultation availability in a rolling fourteen-day window beginning today in hospital-local time (Asia/Kolkata). The synthetic schedules retain their weekdays, working hours, blocked slots and leave constraints. Demo reservations use date-specific slot IDs and reset when the in-memory API restarts. Set `SWAGAT_DEMO_ROLLING_DATES=0` in the server environment to restore the original fixed 2030 fixtures. PostgreSQL integration and its fixed-date regression fixtures retain their existing schedule.
+Care uses the uploaded consultation slot IDs and dates. The API retains the roster's breaks, Sunday exceptions, overnight spillover and CSV allocations. The legacy January 2030 fixture is used for regression tests.

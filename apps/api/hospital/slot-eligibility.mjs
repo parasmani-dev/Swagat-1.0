@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
-
-const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/hospital.json', import.meta.url), 'utf8'));
+import { activeFixture as fixture } from './active-fixture.mjs';
 const hours = new Map(fixture.doctorWorkingHours.map(h => [h.doctorId, h]));
 const sessions = new Map(fixture.doctorSessions.flatMap(s => s.slotIds.map(id => [id, s])));
 const resources = new Map(fixture.resources.map(r => [r.resourceId, r]));
@@ -33,7 +31,8 @@ function withinSchedule(slot) {
   const weekday = new Date(date + 'T12:00:00Z').getUTCDay() || 7;
   const windows = schedule.weeklyHours.find(h => h.weekday === weekday)?.windows ?? [];
   const localEnd = new Date(end + 330 * 60 * 1000).toISOString();
-  if (localEnd.slice(0, 10) !== date || !windows.some(w => w.start <= local.slice(11, 16) && w.end >= localEnd.slice(11, 16))) return false;
+  const nextMidnight=localEnd.slice(0,10)!==date&&localEnd.slice(11,16)==='00:00';
+  if ((!nextMidnight&&localEnd.slice(0, 10) !== date) || !windows.some(w => w.start <= local.slice(11, 16) && w.end >= (nextMidnight?'24:00':localEnd.slice(11, 16)))) return false;
   return !(leave.get(doctorId) ?? []).some(l => Date.parse(l.startsAt) < end && Date.parse(l.endsAt) > start);
 }
 

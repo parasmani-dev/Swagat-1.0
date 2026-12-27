@@ -48,7 +48,9 @@ function validateSchema(spec, schema, value, path = '$') {
 
 test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and returns a schema-valid response', { skip: !process.env.TEST_DATABASE_URL }, async t => {
   const { start } = await postgresEnvironment(t);
-  const { request } = await start();
+  const service = 'contract-test-service-secret';
+  const reception = 'contract-test-reception-secret';
+  const { request } = await start({serviceToken: service, receptionPinToken: reception});
   const spec = JSON.parse(await readFile(new URL('../docs/openapi.json', import.meta.url), 'utf8'));
   assert.deepEqual(spec, makeOpenApi());
   assert.deepEqual((await request('/openapi.json')).data, spec);
@@ -98,17 +100,25 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     }
     return response.data;
   }
-  const service = 'mock-service';
   const supervisor = 'mock-supervisor';
   const triage = 'mock-triage';
+  const overview=await invoke('hospitalOverview',{token:supervisor});
+  const validation=await invoke('validateSchedule',{token:supervisor,body:{csv:overview.csv}});
+  await invoke('syncSchedule',{token:supervisor,body:{csv:overview.csv,validationToken:validation.validationToken}});
   const registered = await invoke('registerPatient', { body: { name: 'Contract patient', mobile: '+12025550199', dateOfBirth: '1999-01-01', gender: 'undisclosed' } });
   assert.match(registered.patientId, /^\d+$/);
   async function verify(patientId) {
-    return (await invoke('signInPatient', { body: { patientId } })).accessToken;
+    const challenge = await invoke('startVerification', { body: { patientId } });
+    return (await invoke('verifyPatient', { body: { challengeId: challenge.challengeId, code: '123456' } })).accessToken;
   }
   const one = await verify('100001');
   const two = await verify('100002');
+  await invoke('setVoicePin', {token: reception, body: {patientId: '100001', pin: '817426'}});
+  const voice = await invoke('openVoiceCall', {token: service});
+  await invoke('verifyVoicePin', {token: service, body: {...voice, patientId: '100001', pin: '817426'}});
+  await invoke('closeVoiceCall', {token: service, body: voice});
   await invoke('listDepartments');
+  await invoke('getEmergencyDirectory');
   await invoke('listDoctors', { query: { departmentId: 'general' } });
   await invoke('listSlots', { query: { doctorId: 'DR001' } });
   const booked = await invoke('bookAppointment', { token: one, key: 'contract-book', body: { slotId: 'slot-1', confirmedByPatient: true } });
@@ -139,7 +149,8 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   assert.equal((await invoke('getReportDelayRoute', { params: delayParams, token: service })).channel, 'CALLBACK');
   await invoke('claimReportDelay', { params: delayParams, token: service });
   const callback = await invoke('createReportDelayCallback', { params: delayParams, token: service });
-  await invoke('createEscalation', { token: service, body: { summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call' } });
+  const voiceCase = await invoke('createEscalation', { token: service, body: { summary: 'Contract scenario', priority: 'SENSITIVE', callId: 'contract-call' } });
+  await invoke('getVoiceEscalation', { token: service, params: {caseId: voiceCase.caseId} });
   await invoke('listEscalations', { token: supervisor });
   const caseParams = { caseId: callback.caseId };
   await invoke('assignEscalation', { token: supervisor, params: caseParams, body: { assigneeId: 'NUR001' } });

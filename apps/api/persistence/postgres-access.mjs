@@ -1,15 +1,32 @@
 import { hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createVoicePinAccess } from './voice-pin.mjs';
 
 export const hashToken = token => createHash('sha256').update(token).digest('hex');
 
-export function createPostgresAccess(pool, { serviceToken, reject }) {
-  const fields = 'case_id AS "caseId", summary, priority, call_id AS "callId", status, assignee_id AS "assigneeId"';
+// Only the synthetic development environment uses a fixed code.
+export function createDemoVerificationProvider() {
   return {
-    async authenticate(token, role) {
+    async start() { return 'demo:' + randomUUID(); },
+    async verify({ reference, code }) { return reference.startsWith('demo:') && code === '123456'; },
+  };
+}
+
+export function createPostgresAccess(pool, { provider, serviceToken, receptionPinToken, reject }) {
+  const fields = 'case_id AS "caseId", summary, priority, call_id AS "callId", status, assignee_id AS "assigneeId"';
+  const failVerification = () => reject(401, 'VERIFICATION_FAILED', 'Verification failed.');
+  return {
+    ...createVoicePinAccess(pool, reject, hashToken, serviceToken),
+    async authenticate(token, role, callId) {
+      if (role === 'pin-reception') {
+        if (receptionPinToken && receptionPinToken !== serviceToken && token === receptionPinToken) return { id: 'reception', role };
+        reject(403, 'FORBIDDEN', 'Reception PIN credentials are required.');
+      }
       if (role === 'service' && token === serviceToken) return { id: 'service', role };
       if (role === 'patient') {
-        const { rows } = await pool.query('SELECT patient_id FROM swagat_sessions WHERE token_hash = $1 AND expires_at > now()', [hashToken(token)]);
+        const { rows } = typeof callId === 'string'
+          ? await pool.query('SELECT patient_id FROM swagat_voice_calls WHERE token_hash = $1 AND call_id = $2 AND expires_at > now()', [hashToken(token), callId])
+          : await pool.query('SELECT patient_id FROM swagat_sessions WHERE token_hash = $1 AND expires_at > now()', [hashToken(token)]);
         if (rows.length) return { id: rows[0].patient_id, role };
       } else if (role !== 'service') {
         const { rows } = await pool.query('SELECT staff_id, role FROM swagat_staff WHERE token_hash = $1 AND enabled', [hashToken(token)]);
@@ -17,12 +34,67 @@ export function createPostgresAccess(pool, { serviceToken, reject }) {
       }
       reject(403, 'FORBIDDEN', 'This token cannot perform the action.');
     },
-    async signInPatient({ body }) {
-      const { rows: [patient] } = await pool.query('SELECT patient_id FROM swagat_patients WHERE patient_id = $1', [body.patientId]);
-      if (!patient) reject(404, 'PATIENT_UNAVAILABLE', 'Patient ID unavailable.');
-      const accessToken = randomBytes(32).toString('base64url');
-      await pool.query("INSERT INTO swagat_sessions VALUES ($1, $2, now() + interval '1 hour')", [hashToken(accessToken), body.patientId]);
-      return { accessToken, patientId: body.patientId };
+    async startVerification({ body }) {
+      const db = await pool.connect();
+      const challengeId = randomUUID();
+      try {
+        await db.query('BEGIN');
+        await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 719))', [body.patientId]);
+        const { rows: [rate] } = await db.query(`SELECT count(*)::int AS count FROM swagat_verification_challenges
+          WHERE patient_id = $1 AND created_at > now() - interval '10 minutes'`, [body.patientId]);
+        if (rate.count >= 5) reject(429, 'TOO_MANY_ATTEMPTS', 'Try again later.');
+        const { rows: [patient] } = await db.query('SELECT mobile FROM swagat_patients WHERE patient_id = $1', [body.patientId]);
+        let reference = null;
+        let providerFailed = false;
+        if (patient) {
+          try {
+            reference = await provider.start({ mobile: patient.mobile, challengeId });
+            if (typeof reference !== 'string' || !reference) providerFailed = true;
+          } catch { providerFailed = true; }
+        }
+
+        await db.query(`INSERT INTO swagat_verification_challenges (challenge_id, patient_id, provider_reference, expires_at)
+          VALUES ($1, $2, $3, now() + interval '5 minutes')`, [challengeId, body.patientId, providerFailed ? null : reference]);
+        await db.query('COMMIT');
+        return { challengeId };
+      } catch (error) {
+        await db.query('ROLLBACK');
+        throw error;
+      } finally { db.release(); }
+    },
+    async verifyPatient({ body }) {
+      const db = await pool.connect();
+      let session;
+      try {
+        await db.query('BEGIN');
+        const { rows: [challenge] } = await db.query(`SELECT * FROM swagat_verification_challenges
+          WHERE challenge_id = $1 AND expires_at > now() AND NOT consumed FOR UPDATE`, [body.challengeId]);
+        if (!challenge) failVerification();
+        if (challenge.attempts >= 3) reject(429, 'TOO_MANY_ATTEMPTS', 'Start a new challenge.');
+        await db.query('UPDATE swagat_verification_challenges SET attempts = attempts + 1 WHERE challenge_id = $1', [body.challengeId]);
+        const { rows: [patient] } = await db.query('SELECT mobile FROM swagat_patients WHERE patient_id = $1', [challenge.patient_id]);
+        let verified = false;
+        if (patient && challenge.provider_reference) {
+          try { verified = await provider.verify({ mobile: patient.mobile, reference: challenge.provider_reference, code: body.code }) === true; }
+          catch { verified = false; }
+        }
+        if (verified) {
+          const { rowCount } = await db.query(`UPDATE swagat_verification_challenges SET consumed = true
+            WHERE challenge_id = $1 AND expires_at > clock_timestamp()`, [body.challengeId]);
+          if (rowCount) {
+            const accessToken = randomBytes(32).toString('base64url');
+            await db.query('INSERT INTO swagat_sessions VALUES ($1, $2, now() + interval \'1 hour\')', [hashToken(accessToken), challenge.patient_id]);
+
+            session = { accessToken, patientId: challenge.patient_id };
+          }
+        }
+        await db.query('COMMIT');
+      } catch (error) {
+        await db.query('ROLLBACK');
+        throw error;
+      } finally { db.release(); }
+      if (!session) failVerification();
+      return session;
     },
     async createEscalation({ body }) {
       if (body.departmentId && !hospitalFixture.departments.some(d => d.departmentId === body.departmentId)) reject(400, 'INVALID_DEPARTMENT', 'Choose a hospital department.');
@@ -34,6 +106,11 @@ export function createPostgresAccess(pool, { serviceToken, reject }) {
       if (actor.role === 'supervisor') return (await pool.query(`SELECT ${fields} FROM swagat_escalations ORDER BY case_id`)).rows;
       if (actor.role === 'triage') return (await pool.query(`SELECT ${fields} FROM swagat_escalations WHERE assignee_id = $1 ORDER BY case_id`, [actor.id])).rows;
       reject(403, 'FORBIDDEN', 'This role cannot view triage cases.');
+    },
+    async getVoiceEscalation({ params }) {
+      const { rows: [record] } = await pool.query(`SELECT ${fields} FROM swagat_escalations WHERE case_id = $1`, [params.caseId]);
+      if (!record) reject(404, 'NOT_FOUND', 'Case unavailable.');
+      return record;
     },
     async assignEscalation({ params, body }) {
       const { rows } = await pool.query(`UPDATE swagat_escalations SET assignee_id = $2, status = 'ASSIGNED'

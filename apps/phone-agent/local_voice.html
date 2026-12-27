@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Swagat | Local Voice Test</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef3f1;color:#163d38;font:16px/1.55 system-ui,sans-serif}main{max-width:660px;margin:8vh auto;padding:24px}.brand{font-weight:750;color:#176b5d;letter-spacing:.02em}h1{font-size:clamp(2rem,6vw,3.2rem);line-height:1.05;margin:26px 0 10px}p{color:#526861}.panel{background:white;padding:24px;border:1px solid #d6e2dd;border-radius:18px;margin:24px 0}.status{font-weight:650;color:#176b5d}button{border:none;background:#176b5d;color:white;padding:13px 18px;font:inherit;font-weight:650;border-radius:10px;cursor:pointer}button.secondary{background:#edf3ef;color:#17483e}button:disabled{opacity:.45;cursor:default}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}#reply{min-height:64px;white-space:pre-wrap}small{color:#526861}#error{color:#a12c30}
-</style></head><body><main><div class="brand">Swagat / Voice agent</div><h1>Test a conversation</h1><p>Use your microphone and speakers to talk to the local hospital assistant. Synthetic patient data only.</p><div class="panel"><div class="status" id="status" role="status">Ready to start</div><p id="reply" aria-live="polite">Start a call to hear the greeting.</p><p id="error" role="alert"></p><small id="flow-state" aria-live="polite"></small><div id="transcript-panel" hidden><h2 style="font-size:1rem;margin:16px 0 4px">Recognized speech</h2><p id="transcript" aria-live="polite" style="margin:0 0 12px;white-space:pre-wrap"></p></div><div id="mic" hidden><label for="level">Microphone level</label><meter id="level" min="0" max="1" value="0" style="width:100%"></meter><small id="recording-info">Ready</small></div><div class="actions"><button id="start">Start call</button><button id="stop" class="secondary" disabled>End call</button></div></div><small>For a booking test, use patient ID 100001. Speak naturally after starting the call. A short pause sends your turn automatically. You can interrupt the assistant by speaking. Staff requests create local cases; this interface cannot dial a nurse.</small></main>
+</style></head><body><main><div class="brand">Swagat / Voice agent</div><h1>Test a conversation</h1><p>Use your microphone and speakers to talk to the local hospital assistant. Synthetic patient data only.</p><div class="panel"><div class="status" id="status" role="status">Ready to start</div><p id="reply" aria-live="polite">Start a call to hear the greeting.</p><p id="error" role="alert"></p><small id="flow-state" aria-live="polite"></small><div id="transcript-panel" hidden><h2 style="font-size:1rem;margin:16px 0 4px">Recognized speech</h2><p id="transcript" aria-live="polite" style="margin:0 0 12px;white-space:pre-wrap"></p></div><div id="mic" hidden><label for="level">Microphone level</label><meter id="level" min="0" max="1" value="0" style="width:100%"></meter><small id="recording-info">Ready</small></div><form id="pin-form" hidden><label for="private-pin">Private PIN</label> <input id="private-pin" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="12" pattern="[0-9]{6,12}" required> <button type="submit">Verify PIN</button></form><div class="actions"><button id="start">Start call</button><button id="stop" class="secondary" disabled>End call</button></div></div><small>For a booking test, use a reception-enrolled synthetic patient ID (200001 to 200006). Speak naturally after starting the call. A short pause sends your turn automatically. You can interrupt the assistant by speaking. Staff requests create local cases; this interface cannot dial a nurse.</small></main>
 <script>
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
@@ -13,6 +13,27 @@ const error = document.querySelector('#error');
 const mic = document.querySelector('#mic');
 const meter = document.querySelector('#level');
 const recordingInfo = document.querySelector('#recording-info');
+const pinForm = document.querySelector('#pin-form');
+const pinInput = document.querySelector('#private-pin');
+let pinRequired = false;
+function privateEntry(active) {
+    pinRequired = active;
+    pinForm.hidden = !active;
+    pinInput.value = '';
+    if (stream) stream.getAudioTracks().forEach(track => { track.enabled = !active; });
+    resetRecording();
+    if (active) {
+        stopPlayback();
+        pinInput.focus();
+    }
+}
+pinForm.onsubmit = event => {
+    event.preventDefault();
+    if (!pinRequired || !ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({type: 'private_pin', pin: pinInput.value}));
+    pinInput.value = '';
+    show('Verifying private PIN');
+};
 let ws, context, stream, playback, capture, processor;
 let started = false, busy = false;
 let chunks = [], preRoll = [], sampleCount = 0, loudMs = 0, quietMs = 0;
@@ -30,7 +51,7 @@ function stopPlayback() {
     try { old.stop(); } catch {}
 }
 function cleanup() {
-    started = false; busy = false; resetRecording(); stopPlayback();
+    started = false; busy = false; privateEntry(false); stopPlayback();
     document.querySelector('#transcript-panel').hidden = true;
     document.querySelector('#transcript').textContent = '';
     if (ws && ws.readyState < 2) ws.close();
@@ -81,6 +102,7 @@ function sendTurn() {
     error.textContent = ''; ws.send(pcm.buffer);
 }
 function receiveSamples(samples) {
+    if (pinRequired) return;
     const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
     meter.value = Math.min(1, rms * 8);
     const duration = samples.length / context.sampleRate * 1000;
@@ -152,7 +174,12 @@ start.onclick = async () => {
                 if (message.type === 'transcript') {
                     document.querySelector('#transcript-panel').hidden = false;
                     document.querySelector('#transcript').textContent = message.text;
-                } else if (message.type === 'reply') play(message);
+                } else if (message.type === 'pin_required') {
+                    privateEntry(true); show('Enter your private PIN'); reply.textContent = message.text;
+                } else if (message.type === 'reply') {
+                    if (pinRequired) privateEntry(false);
+                    play(message);
+                }
                 else if (message.type === 'error') fail(message.message);
                 else if (message.type === 'ready') { busy = false; resetRecording(); show('Listening'); }
             } catch { fail('Unable to play the response.'); }

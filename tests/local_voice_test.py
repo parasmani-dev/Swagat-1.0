@@ -45,6 +45,16 @@ class ScriptedSpeech:
         return PCM
 
 
+def receive_turn(ws):
+    reply = ws.receive_json()
+    if reply['type'] == 'pin_required':
+        assert '875314' not in str(reply)
+        ws.send_json({'type': 'private_pin', 'pin': '875314'})
+        reply = ws.receive_json()
+        assert '875314' not in str(reply)
+    return reply
+
+
 class LocalVoiceTests(unittest.TestCase):
     def test_emergency_directory_is_readonly_and_uses_previous_days_night_shift(self):
         model = ScriptedModel()
@@ -64,7 +74,7 @@ class LocalVoiceTests(unittest.TestCase):
                     reply = ws.receive_json()
                     self.assertIn(expected, reply['text'])
                     self.assertEqual(reply['state'], 'intent')
-        self.assertEqual(api.calls, [])
+        self.assertTrue(all(path == '/directory/emergency' for path, _ in api.calls))
         self.assertEqual(model.calls, [])
 
     @patch.dict('os.environ', SWAGAT_HOSPITAL_ADDRESS='Example Road, Gate B')
@@ -89,7 +99,7 @@ class LocalVoiceTests(unittest.TestCase):
                 ws.receive_json()
                 ws.send_bytes(PCM)
                 ws.receive_json()
-                response = ws.receive_json()
+                response = receive_turn(ws)
         self.assertEqual(response['text'], answer)
         self.assertEqual(response['state'], 'intent')
         speech.synthesize.assert_awaited_with(answer, 'en')
@@ -146,7 +156,7 @@ class LocalVoiceTests(unittest.TestCase):
                 for _ in range(2):
                     ws.send_bytes(PCM)
                     ws.receive_json()
-                    response = ws.receive_json()
+                    response = receive_turn(ws)
         self.assertEqual(response['state'], 'handoff')
         self.assertEqual(response['action'], 'doctor_count')
         self.assertEqual(response['text'], 'The Cardiology department lists 5 doctors.')
@@ -213,12 +223,12 @@ class LocalVoiceTests(unittest.TestCase):
                     for _ in range(3):
                         ws.send_bytes(PCM)
                         ws.receive_json()
-                        ws.receive_json()
+                        receive_turn(ws)
                     for utterance, action, expected in scenarios:
                         with self.subTest(utterance=utterance):
                             ws.send_bytes(PCM)
                             self.assertEqual(ws.receive_json()['type'], 'transcript')
-                            response = ws.receive_json()
+                            response = receive_turn(ws)
                             self.assertEqual(response['action'], action)
                             self.assertIn(expected, response['text'])
 
@@ -238,7 +248,7 @@ class LocalVoiceTests(unittest.TestCase):
                 for _ in range(4):
                     ws.send_bytes(PCM)
                     self.assertEqual(ws.receive_json()['type'], 'transcript')
-                    response = ws.receive_json()
+                    response = receive_turn(ws)
         self.assertEqual(response['action'], 'date')
         self.assertEqual(response['state'], 'slots')
         self.assertIn('27 December 2026: 11:00 AM', response['text'])
@@ -257,7 +267,7 @@ class LocalVoiceTests(unittest.TestCase):
                 for _ in range(3):
                     ws.send_bytes(PCM)
                     self.assertEqual(ws.receive_json()['type'], 'transcript')
-                    response = ws.receive_json()
+                    response = receive_turn(ws)
         self.assertEqual(response['action'], 'specialty_unavailable')
         self.assertIn('हड्डी के डॉक्टर उपलब्ध नहीं हैं', response['text'])
         self.assertEqual(response['state'], 'doctor')
@@ -280,7 +290,7 @@ class LocalVoiceTests(unittest.TestCase):
                     self.assertEqual(transcript['type'], 'transcript')
                     if _ == 1:
                         self.assertEqual(transcript['text'], '[Patient ID hidden]')
-                    response = ws.receive_json()
+                    response = receive_turn(ws)
                     self.assertEqual(response['type'], 'reply')
                 self.assertEqual(response['state'], 'confirm')
                 ws.send_json({'type':'interrupt'})
@@ -297,6 +307,7 @@ class LocalVoiceTests(unittest.TestCase):
                 self.assertEqual(confirmed['state'], 'done')
                 self.assertEqual(len([path for path, _ in api.calls if path == '/appointments']), 1)
                 self.assertTrue(all('100001' not in text for text, _, _ in model.calls))
+                self.assertTrue(all('875314' not in text for text, _, _ in model.calls))
 
 
 class QuestionTests(unittest.IsolatedAsyncioTestCase):

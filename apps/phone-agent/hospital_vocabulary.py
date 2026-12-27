@@ -9,6 +9,13 @@ DEPARTMENT_TERMS = {
     'pediatrics': ('pediatrics', 'paediatrics', 'pediatrician', 'paediatrician', 'child specialist', 'children doctor', 'kids doctor', 'बाल रोग', 'बच्चों के डॉक्टर', 'पीडियाट्रिक्स', 'bachon ke doctor', 'bacchon ke doctor', 'baby doctor', 'child doctor', 'children specialist', 'pediatric doctor', 'बच्चे का डॉक्टर'),
     'diagnostics': ('diagnostics', 'diagnostic department', 'diagnostic centre', 'diagnostic center', 'डायग्नोस्टिक्स', 'जांच विभाग', 'जाँच विभाग', 'testing department', 'diagnostic services', 'टेस्ट विभाग'),
 }
+DEPARTMENT_TERMS['general-medicine'] = DEPARTMENT_TERMS['general']
+DEPARTMENT_TERMS.update({
+    'orthopedics': ('orthopedics', 'orthopaedics', 'orthologist', 'bone doctor', 'हड्डी के डॉक्टर', 'haddi ke doctor'),
+    'dermatology': ('dermatology', 'dermatologist', 'skin doctor', 'त्वचा रोग', 'skin ke doctor'),
+    'radiology': ('radiology', 'radiologist', 'imaging', 'scan', 'रेडियोलॉजी', 'स्कैन'),
+    'emergency-doctors': ('emergency department', 'emergency doctors', 'emergency', 'इमरजेंसी', 'आपातकालीन विभाग'),
+})
 BOOKING_TERMS = ('appointment', 'appointments', 'booking', 'book', 'consultation', 'doctor appointment', 'doctor', 'visit', 'checkup', 'check up', 'अपॉइंटमेंट', 'अपॉइंटमेन्ट', 'अपॉइंटमेंट बुक', 'एपॉइंटमेंट', 'बुकिंग', 'डॉक्टर', 'परामर्श', 'मुलाकात', 'appointment chahiye', 'booking karni hai', 'doctor se milna hai', 'see a doctor', 'see the doctor', 'meet a doctor', 'consult a doctor', 'doctor visit', 'doctor ki appointment', 'doctor ko dikhana hai', 'डॉक्टर से मिलना है', 'डॉक्टर को दिखाना है')
 BASE_KEYTERMS = ('Swagat', 'appointment', 'book appointment', 'doctor', 'consultation', 'patient ID', 'patient sign-in', 'time slot', 'available', 'earliest available', 'today', 'tomorrow', 'reception', 'supervisor', 'triage nurse', 'cardiology', 'cardiologist', 'general medicine', 'pediatrics', 'pediatrician', 'diagnostics', 'heart specialist', 'child specialist', 'अपॉइंटमेंट', 'डॉक्टर', 'कार्डियोलॉजी', 'कार्डियोलॉजिस्ट', 'बाल रोग', 'कल', 'आज', 'समय')
 

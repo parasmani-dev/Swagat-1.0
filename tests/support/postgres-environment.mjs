@@ -27,18 +27,19 @@ export async function postgresEnvironment(t, { database = false } = {}) {
     return instance;
   }
   const db = pool();
-  async function start() {
-    const server = await createPostgresApi({ pool: pool(), clock: () => Date.parse('2030-01-01T00:00:00Z') });
+  async function start(options = {}) {
+    const server = await createPostgresApi({ pool: pool(), clock: () => Date.parse('2030-01-01T00:00:00Z'), ...options });
     servers.push(server);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const request = async (path, { method = 'GET', body, token, key } = {}) => {
+    const request = async (path, { method = 'GET', body, token, key, voiceCall } = {}) => {
       const response = await fetch(origin + (path.startsWith('/v1/') || ['/health','/openapi.json'].includes(path) ? path : '/v1' + path), {
         method, headers: {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
           ...(token ? { authorization: 'Bearer ' + token } : {}),
           ...(key ? { 'idempotency-key': key } : {}),
+          ...(voiceCall ? { 'x-swagat-voice-call': voiceCall } : {}),
         }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       return { status: response.status, contentType: response.headers.get('content-type'), data: await response.json() };

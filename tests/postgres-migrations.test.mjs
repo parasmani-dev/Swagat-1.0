@@ -7,8 +7,10 @@ const enabled = Boolean(process.env.TEST_DATABASE_URL);
 const migrationFiles = ['001-scheduling.sql', '002-access.sql', '003-diagnostics.sql'];
 
 async function verify(request, patientId) {
-  const session = await request('/patient-sessions', { method: 'POST', body: { patientId } });
-  assert.equal(session.status, 201);
+  const challenge = await request('/verification/challenges', { method: 'POST', body: { patientId } });
+  assert.equal(challenge.status, 201);
+  const session = await request('/verification/confirm', { method: 'POST', body: { challengeId: challenge.data.challengeId, code: '123456' } });
+  assert.equal(session.status, 200);
   return session.data.accessToken;
 }
 async function assertCurrentSchema(db) {

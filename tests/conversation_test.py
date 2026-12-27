@@ -20,6 +20,8 @@ class ScriptedModel:
 
 
 class FakeApi:
+    service_token = "mock"
+
     def __init__(self):
         self.calls = []
         self.failures = []
@@ -28,9 +30,16 @@ class FakeApi:
 
     async def request(self, path, **kwargs):
         self.calls.append((path, kwargs))
-        if path == '/patient-sessions':
+        if path == '/voice/calls':
+            return {'callId': 'fake-context'}
+        if path == '/voice/end':
+            return {'ok': True}
+        if path == '/directory/emergency':
+            import json
+            return json.loads((Path(__file__).resolve().parents[1] / 'fixtures/hospital.json').read_text(encoding='utf-8'))['emergencyDepartment']
+        if path == '/voice/verify':
             if kwargs['body']['patientId'] != '100001':
-                raise ApiError(404, 'PATIENT_UNAVAILABLE')
+                raise ApiError(401, 'PIN_VERIFICATION_FAILED')
             return {'accessToken': 'secret-token', 'patientId': '100001'}
         if path == '/directory/departments':
             return [{'departmentId': 'general', 'name': 'General Medicine'}]
@@ -46,6 +55,45 @@ class FakeApi:
 
 
 class ConversationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scan_requires_order_and_confirms_linked_pair(self):
+        await self.verified()
+        self.call.departments.append({'departmentId': 'radiology', 'name': 'Radiology'})
+        self.call.doctors.append({'doctorId': 'R1', 'departmentId': 'radiology', 'name': 'Dr. Imaging'})
+        scan = {'slotId': 'SCAN', 'doctorId': 'R1', 'serviceId': 'scan',
+                'startsAt': '2026-12-28T09:00:00+05:30', 'endsAt': '2026-12-28T09:30:00+05:30'}
+        review = {'slotId': 'REVIEW', 'doctorId': 'D1', 'serviceId': 'review',
+                  'startsAt': '2026-12-28T12:00:00+05:30'}
+        orders = []
+        original = self.api.request
+        writes = []
+
+        async def request(path, **kwargs):
+            if path == '/directory/doctors':
+                return self.call.doctors
+            if path == '/diagnostic-orders':
+                return orders
+            if path == '/diagnostic-orders/test-order/slots':
+                return [scan, review]
+            if path == '/diagnostic-orders/test-order/book':
+                writes.append(kwargs)
+                return {'scan': {'status': 'CONFIRMED', 'slotId': 'SCAN'},
+                        'review': {'status': 'CONFIRMED', 'slotId': 'REVIEW'}}
+            return await original(path, **kwargs)
+
+        self.api.request = request
+        self.assertIn('no unbooked scan order', await self.turn('radiology', 'department', departmentId='radiology'))
+        orders.append({'orderId': 'test-order', 'report': {'status': 'ORDERED'}})
+        self.assertIn('Dr. Imaging', await self.turn('radiology', 'department', departmentId='radiology'))
+        self.assertIn('confirm both', await self.turn('option one', 'slot', slotId='SCAN'))
+        await self.turn('yes', 'confirm')
+        self.assertEqual(writes, [])
+        self.call.speech_complete(self.call.generation)
+        self.assertIn('scan and review are confirmed', await self.turn('yes', 'confirm'))
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]['body']['expectedReadyAt'], '2026-12-28T11:30:00+05:30')
+        self.assertEqual(writes[0]['voice_call'], 'fake-context')
+        self.assertFalse(self.books())
+
     def setUp(self):
         self.api = FakeApi()
         self.model = ScriptedModel()
@@ -62,6 +110,8 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
     async def verified(self):
         await self.turn('appointment', 'book')
         await self.call.handle('100001')
+        self.assertIsNone(self.call.token)
+        await self.call.verify_private_pin('875314')
         self.assertEqual(self.call.state, 'doctor')
         self.assertEqual(len(self.model.calls), 1)
 
@@ -205,12 +255,15 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             self.setUp()
             await self.turn('appointment', 'book')
             await self.call.handle(patient_id)
+            self.assertEqual(self.call.state, 'pin', patient_id)
+            self.assertEqual(self.api.calls, [])
+            await self.call.verify_private_pin('875314')
             self.assertEqual(self.call.state, 'doctor', patient_id)
-            self.assertEqual(self.api.calls[0][1]['body']['patientId'], '100001')
+            self.assertEqual(self.api.calls[1][1]['body']['patientId'], '100001')
             self.assertEqual(len(self.model.calls), 1)
         self.setUp()
         await self.turn('appointment', 'book')
-        for invalid in ('999999', 'one or two', 'one thousand and'):
+        for invalid in ('one or two', 'one thousand and'):
             await self.call.handle(invalid)
         self.assertEqual(self.call.state, 'id')
         self.assertIsNone(self.call.token)
@@ -234,6 +287,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
     async def test_hindi_sign_in_and_refusal(self):
         await self.turn('appointment', 'book')
         await self.call.handle('एक लाख एक')
+        await self.call.verify_private_pin('875314')
         self.assertEqual(self.call.state, 'doctor')
         self.assertEqual(len(self.model.calls), 1)
         await self.select('hi')
@@ -245,11 +299,15 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_patient_id_privacy_and_staff_request(self):
         await self.turn('appointment', 'book')
-        await self.call.handle('999999')
-        self.assertEqual(self.call.state, 'id')
-        self.assertIsNone(self.call.token)
         await self.call.handle('I need staff help')
         self.assertEqual(self.cases, ['ROUTINE'])
+        self.setUp()
+        await self.turn('appointment', 'book')
+        await self.call.handle('999999')
+        self.assertEqual(self.call.state, 'pin')
+        self.assertIn('Verification failed', await self.call.verify_private_pin('875314'))
+        self.assertIsNone(self.call.token)
+        self.assertEqual(self.cases, [])
         self.assertEqual(len(self.model.calls), 1)
         self.assertEqual(parse_digits('one दो teen चार पांच छह'), '123456')
 

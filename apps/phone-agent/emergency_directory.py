@@ -18,6 +18,8 @@ def emergency_reply(text, department, now):
     topic = next((key for key, pattern in lookup.items() if re.fullmatch(pattern, phrase)), None)
     if not topic:
         return None
+    if department is None:
+        return topic
     lang = 'hi' if re.search(r'[\u0900-\u097f]', phrase) else 'hinglish' if re.search(r'\b(?:hai|mein)\b', phrase) else 'en'
     location = department['location']
     if topic == 'location':
@@ -32,6 +34,13 @@ def emergency_reply(text, department, now):
                           f'इमरजेंसी में सीधे {location} आ सकते हैं। अपॉइंटमेंट की ज़रूरत नहीं है।',
                           f'Emergency ke liye seedhe {location} aa sakte hain. Appointment ki zaroorat nahi hai.')
     else:
+        if 'onDuty' in department:
+            names = ', '.join(department['onDuty'])
+            if names:
+                return lang, localized(lang, f'Currently listed on emergency duty: {names}.',
+                                       f'इमरजेंसी ड्यूटी पर हैं: {names}।', f'Emergency duty par hain: {names}.')
+            return lang, localized(lang, 'I don’t have a verified duty team for this time.',
+                                   'इस समय की ड्यूटी टीम की पुष्टि नहीं हो सकी।', 'Is time ki duty team verify nahi ho saki.')
         time = now.strftime('%H:%M')
         previous_day = (now.date() - timedelta(days=1)).isoweekday()
         shift = next((s for s in department['weeklyShifts'] if (
