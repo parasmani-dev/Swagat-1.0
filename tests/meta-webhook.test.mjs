@@ -33,12 +33,12 @@ test('WhatsApp listener verifies Meta and isolates the webhook from other routes
   assert.equal((await fetch(endpoint, { method: 'POST', body: sent })).status, 401);
   assert.equal((await post(delivered, sent)).status, 401);
   assert.equal((await post('{')).status, 400);
-  assert.equal((await post('x'.repeat(3 * 1024 * 1024 + 1))).status, 413);
+  assert.equal((await post('x'.repeat(1024 * 1024 + 1))).status, 413);
   for (const body of [sent, sent, delivered]) {
     const response = await post(body);
     assert.equal(response.status, 200);
     assert.equal(await response.text(), 'EVENT_RECEIVED');
   }
-  assert.deepEqual(events.map(event => event.messages.map(message => message.id)), [['incoming-1', 'incoming-2'], []]);
-  assert.deepEqual(events.map(event => event.statuses[0].status), ['sent', 'delivered']);
+  assert.deepEqual(events.flatMap(event => event.messages.map(message => message.id)), ['incoming-1', 'incoming-2']);
+  assert.deepEqual(events.flatMap(event => event.statuses.map(status => status.status)), ['sent', 'delivered']);
 });

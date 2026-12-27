@@ -11,7 +11,7 @@ const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-s
 const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm|pin)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:reschedule|cancel))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|visit-options|book|cancel|review\/reschedule))?)?|staff\/(?:hospital|schedule\/(?:validate|sync))|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
 
 export function createWebHandler({
-  supervisorApi, triageApi, listUnansweredTransfers,
+  supervisorApi, triageApi, listUnansweredTransfers, whatsappWebhook,
   patientApiOrigin = 'http://127.0.0.1:4100',
   phoneNumber=process.env.SWAGAT_RECEPTION_PHONE??'080 4027 0332',
   environment=process.env.NODE_ENV??'development',
@@ -24,6 +24,7 @@ export function createWebHandler({
     response.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
     let pathname;
     try{pathname=decodeURIComponent(request.url.split('?')[0]);if(pathname.includes('\0')||pathname.includes('\\'))throw Error();}catch{return response.writeHead(400,jsonHeaders).end(JSON.stringify({message:'Invalid request path.'}));}
+    if(whatsappWebhook && pathname==='/webhooks/whatsapp')return whatsappWebhook(request,response);
     if(pathname==='/frontend-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify({environment,backendConfigured:!!patientApiOrigin,calling:'placeholder'}));
     if(pathname==='/calling-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify(callingConfiguration({phoneNumber})));
     if(pathname==='/patient-mode'&&request.method==='GET'){

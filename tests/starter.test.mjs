@@ -106,7 +106,10 @@ test('demo staff routes require opt-in and reflect assignment, acceptance and no
   const change = (path, headers = { 'content-type': 'application/json' }) =>
     fetch(web + path, { method: 'POST', headers, body: '{}' });
   for (const path of ['/staff', '/triage']) {
-    assert.match(await (await fetch(web + path)).text(), /Local demo only/);
+    const page=await (await fetch(web + path)).text();
+    assert.match(page,/fictional/i);
+    assert.match(page,/acceptance.*(?:telephone|connection)/i);
+    assert.doesNotMatch(page,/Local demo only/);
   }
   const assign = '/staff/cases/' + caseItem.caseId + '/assign';
   const accept = '/triage/cases/' + caseItem.caseId + '/accept';
@@ -122,6 +125,32 @@ test('demo staff routes require opt-in and reflect assignment, acceptance and no
   assert.equal(cases[0].status, 'ACCEPTED');
   assert.equal(cases[0].transferStatus, 'NO_ANSWER');
   assert.equal(cases[1].transferStatus, undefined);
+});
+
+test('reception PIN recovery invalidates portal access and rejects the old PIN', async t => {
+  const backend = await start(t, createMockApi({ patientPin: true }));
+  const web = await start(t, createWebServer({ patientApiOrigin: backend }));
+  const post = (url, body, headers = {}) => fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const patientId = '100001';
+  const mobile = '+12025550101';
+  const pin = '864207';
+  assert.equal((await post(web + '/staff/pin-setup', {patientId,mobile})).status,405);
+  const authorize = () => post(backend + '/internal/reception/pin-setup', { patientId, mobile }, {authorization:'Bearer mock-supervisor'});
+  const login = () => post(web + '/patient-api/verification/pin', { patientId, pin });
+  assert.equal((await authorize()).status, 200);
+  const enrollment = await post(backend + '/internal/phone/enroll', { patientId, mobile, pin }, {
+    authorization: 'Bearer mock-service',
+  });
+  assert.equal(enrollment.status, 200);
+  const session = await login();
+  assert.equal(session.status, 200);
+  const { accessToken } = await session.json();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await login()).status, 401);
+  const stale = await fetch(web + '/patient-api/appointments', { headers: { authorization: 'Bearer ' + accessToken } });
+  assert.equal(stale.status, 403);
 });
 
 test('committed OpenAPI matches the shared contract', async () => {

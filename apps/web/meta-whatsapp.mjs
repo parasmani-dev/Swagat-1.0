@@ -5,10 +5,11 @@ export function createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersio
   return {
     tracksMetaDelivery: true,
     async sendText({ idempotencyKey, recipient, text }) {
-      if (!/^\+[1-9][0-9]{7,14}$/.test(recipient)) throw new Error('Recipient must be an international phone number');
+      if (!/^\+?[1-9][0-9]{7,14}$/.test(recipient)) throw new Error('Recipient must be an international phone number');
+      if(typeof text !== 'string' || !text.trim() || text.length > 4096)throw new TypeError('Invalid WhatsApp reply');
       const response = await fetcher(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
         method: 'POST', signal: AbortSignal.timeout(12000),
-        headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json', 'x-idempotency-key': idempotencyKey },
+        headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json', ...(idempotencyKey && {'x-idempotency-key': idempotencyKey}) },
         body: JSON.stringify({ messaging_product: 'whatsapp', to: recipient, type: 'text', text: { preview_url: false, body: text } }),
       });
       const payload = await response.json();

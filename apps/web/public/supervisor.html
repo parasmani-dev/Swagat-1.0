@@ -11,10 +11,44 @@
     <main class="shell">
       <header class="brand"><span class="mark">S</span><strong>Swagat</strong></header>
       <section class="hero"><h1>Supervisor queue</h1><a href="/triage">Open triage desk</a></section>
-      <p class="notice"><strong>Local demo only.</strong> This queue uses mock staff credentials and synthetic cases.</p>
+      <p class="notice">Fictional local staff workspace. Use the <a href="/hospital">hospital dashboard</a> to select either triage nurse. Acceptance is separate from telephone connection.</p>
       <button id="refresh" type="button">Refresh queue</button>
       <p id="queue-status" class="notice" role="status"></p>
       <div id="cases"></div>
+      <details class="card" id="registration" hidden>
+        <summary>Register a new demo patient</summary>
+        <form id="register">
+          <label>Full name<input name="name" required></label>
+          <label>Date of birth<input name="dateOfBirth" type="date" required></label>
+          <label>Gender<input name="gender" required></label>
+          <label>Verified mobile number with country code<input name="mobile" type="tel" placeholder="+91…" required></label>
+          <label><input type="checkbox" required>Reception verified the patient and contact number</label>
+          <button>Register patient</button>
+        </form>
+        <p id="registration-result" role="status"></p>
+      </details>
+      <p id="care-pin-help" hidden>Verify photo ID in person, then use the reception enrollment tool to set or reset a PIN. Live telephone PIN entry is disabled.</p>
+      <details class="card" id="pin-setup" hidden>
+        <summary>Set up or recover an existing patient's PIN</summary>
+        <form id="recover">
+          <label>Patient ID<input name="patientId" inputmode="numeric" pattern="[0-9]+" required></label>
+          <label>Verified mobile number on file<input name="mobile" type="tel" required></label>
+          <label><input type="checkbox" required>Reception verified the patient and their contact number</label>
+          <p>Authorizing setup invalidates the old PIN and signs the patient out on all devices.</p>
+          <button>Authorize PIN setup</button>
+        </form>
+        <p id="pin-result" role="status"></p>
+      </details>
+      <details class="card" id="id-recovery" hidden>
+        <summary>Recover a patient ID</summary>
+        <form id="recover-id">
+          <label>Verified mobile number on file<input name="mobile" type="tel" required></label>
+          <label>Date of birth<input name="dateOfBirth" type="date" required></label>
+          <label><input type="checkbox" required>Reception verified the patient's identity</label>
+          <button>Find patient ID</button>
+        </form>
+        <p id="id-result" role="status"></p>
+      </details>
     </main>
   </body>
 </html>

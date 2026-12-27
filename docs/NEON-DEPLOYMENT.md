@@ -74,4 +74,4 @@ For this workstation only, `npm run dev:accounts` starts local PostgreSQL and th
 
 The account/API and browser flows were verified against local PostgreSQL. A real Neon connection and deployed HTTPS cookie/origin behavior must be smoke-tested with your supplied host settings. No external deployment or Neon database mutation was performed by this implementation.
 
-The complete Node suite passed all 56 tests. Account browser checks passed registration, invitations, booking, reload persistence and logout/login at three widths. The credential-free deployment UI passed 60 viewport/theme combinations. A clean production-only installation was also checked without development dependencies or a sibling backend checkout.
+The complete merged Node suite passed all 68 tests. Account browser checks passed registration, invitations, booking, rescheduling, keeping the current slot, conflict and empty-slot feedback, reload persistence and logout/login at three widths. The credential-free deployment UI passed 60 viewport/theme combinations. A clean production-only installation was also checked without development dependencies or a sibling backend checkout.

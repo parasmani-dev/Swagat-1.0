@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Swagat | Local Voice Test</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f1;color:#163d38;font:16px/1.55 system-ui,sans-serif}main{max-width:660px;margin:8vh auto;padding:24px}.brand{font-weight:750;color:#176b5d;letter-spacing:.02em}h1{font-size:clamp(2rem,6vw,3.2rem);line-height:1.05;margin:26px 0 10px}p{color:#526861}.panel{background:white;padding:24px;border:1px solid #d6e2dd;border-radius:18px;margin:24px 0}.status{font-weight:650;color:#176b5d}button{border:none;background:#176b5d;color:white;padding:13px 18px;font:inherit;font-weight:650;border-radius:10px;cursor:pointer}button.secondary{background:#edf3ef;color:#17483e}button:disabled{opacity:.45;cursor:default}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}#reply{min-height:64px;white-space:pre-wrap}small{color:#526861}#error{color:#a12c30}
+</style></head><body><main><div class="brand">Swagat / Voice agent</div><h1>Test a conversation</h1><p>Use your microphone and speakers to talk to the local hospital assistant. Synthetic patient data only.</p><div class="panel"><div class="status" id="status" role="status">Ready to start</div><p id="reply" aria-live="polite">Start a call to hear the greeting.</p><p id="error" role="alert"></p><small id="flow-state" aria-live="polite"></small><div id="transcript-panel" hidden><h2 style="font-size:1rem;margin:16px 0 4px">Recognized speech</h2><p id="transcript" aria-live="polite" style="margin:0 0 12px;white-space:pre-wrap"></p></div><div id="mic" hidden><label for="level">Microphone level</label><meter id="level" min="0" max="1" value="0" style="width:100%"></meter></div><form id="pin-form" hidden><label for="private-pin">Six-digit private PIN</label> <input id="private-pin" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="6" pattern="[0-9]{6}" required> <button type="submit">Verify PIN</button></form><div class="actions"><button id="start">Start call</button><button id="stop" class="secondary" disabled>End call</button></div></div><small>For a booking test, use a reception-enrolled synthetic patient ID (200001 to 200006). Speak naturally after starting the call. A short pause sends your turn automatically. You can interrupt the assistant by speaking. Staff requests create local cases; this interface cannot dial a nurse.</small></main>
+<script>
+const start = document.querySelector('#start');
+const stop = document.querySelector('#stop');
+const status = document.querySelector('#status');
+const reply = document.querySelector('#reply');
+const error = document.querySelector('#error');
+const mic = document.querySelector('#mic');
+const meter = document.querySelector('#level');
+const pinForm = document.querySelector('#pin-form');
+const pinInput = document.querySelector('#private-pin');
+let pinRequired = false;
+function privateEntry(active) {
+    pinRequired = active;
+    pinForm.hidden = !active;
+    pinInput.value = '';
+    if (stream) stream.getAudioTracks().forEach(track => { track.enabled = !active; });
+    resetRecording();
+    if (active) {
+        stopPlayback();
+        pinInput.focus();
+    }
+}
+pinForm.onsubmit = event => {
+    event.preventDefault();
+    if (!pinRequired || !ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({type: 'private_pin', pin: pinInput.value}));
+    pinInput.value = '';
+    show('Verifying private PIN');
+};
+let ws, context, stream, playback, capture, processor;
+let started = false, busy = false;
+let chunks = [], preRoll = [], sampleCount = 0, loudMs = 0, quietMs = 0;
+let speaking = false;
+let noiseFloor = 0.003, calibration = [], levels = [];
+const minSpeechLevel = 0.005;
+const endPauseMs = 2200;
+const quickPauseMs = 1300;
+let voicedMs = 0;
+function show(value) { status.textContent = value; }
+function resetRecording() {
+    chunks = []; preRoll = []; sampleCount = 0; loudMs = 0; quietMs = 0; speaking = false;
+    voicedMs = 0;
+}
+function stopPlayback() {
+    if (!playback) return;
+    const old = playback; playback = null; old.onended = null;
+    try { old.stop(); } catch {}
+}
+function cleanup() {
+    started = false; busy = false; privateEntry(false); stopPlayback();
+    document.querySelector('#transcript-panel').hidden = true;
+    document.querySelector('#transcript').textContent = '';
+    if (ws && ws.readyState < 2) ws.close();
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    if (context && context.state !== 'closed') context.close();
+    mic.hidden = true; stop.disabled = true; start.disabled = false;
+    show('Call ended');
+}
+function fail(message) {
+    error.textContent = message; busy = false; resetRecording();
+    show('Ready to retry — speak again');
+}
+function play(message) {
+    stopPlayback(); resetRecording(); reply.textContent = message.text;
+    document.querySelector('#flow-state').textContent = 'Stage: ' + message.state + (message.action ? ' · Intent: ' + message.action : '');
+    const bytes = Uint8Array.from(atob(message.audio), c => c.charCodeAt(0));
+    const samples = new Int16Array(bytes.buffer);
+    const buffer = context.createBuffer(1, samples.length, 8000);
+    const target = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) target[i] = samples[i] / 32768;
+    const node = context.createBufferSource(); node.buffer = buffer;
+    node.connect(context.destination); playback = node; busy = false;
+    show('Assistant speaking');
+    node.onended = () => {
+        if (playback !== node) return;
+        playback = null;
+        if (ws.readyState === 1) ws.send(JSON.stringify({type:'played', generation:message.generation}));
+        show('Listening');
+    };
+    node.start();
+}
+function sendTurn() {
+    if (!sampleCount || busy || ws.readyState !== 1) { resetRecording(); return; }
+    const samples = new Float32Array(sampleCount);
+    let offset = 0;
+    for (const chunk of chunks) { samples.set(chunk, offset); offset += chunk.length; }
+    const ratio = context.sampleRate / 16000;
+    const trailing = Math.max(0, quietMs - 350) * context.sampleRate / 1000;
+    const pcm = new Int16Array(Math.min(320000, Math.floor((samples.length - trailing) / ratio)));
+    for (let i = 0; i < pcm.length; i++) {
+        const from = Math.floor(i * ratio), to = Math.max(from + 1, Math.floor((i + 1) * ratio));
+        let sum = 0, count = 0;
+        for (let j = from; j < Math.min(to, samples.length); j++) { sum += samples[j]; count++; }
+        pcm[i] = Math.round(Math.max(-1, Math.min(1, sum / count)) * 32767);
+    }
+    resetRecording(); busy = true; show('Processing your speech');
+    error.textContent = ''; ws.send(pcm.buffer);
+}
+function receiveSamples(samples) {
+    if (pinRequired) return;
+    const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
+    meter.value = Math.min(1, rms * 8);
+    const duration = samples.length / context.sampleRate * 1000;
+    if (!playback && calibration.length < 12) {
+        calibration.push(rms);
+        const sorted = [...calibration].sort((a, b) => a - b);
+        noiseFloor = Math.max(.003, sorted[Math.floor(sorted.length / 3)]);
+        return;
+    }
+    if (!started || busy) return;
+    levels.push(rms);
+    const frames = Math.max(2, Math.ceil(260 / duration));
+    if (levels.length > frames) levels.shift();
+    const low = Math.min(...levels), high = Math.max(...levels);
+    const steady = levels.length === frames && high - low < Math.max(.001, high * .18);
+    const threshold = Math.max(minSpeechLevel, noiseFloor * (speaking ? 1.35 : 1.6));
+    // A constant fan or room tone can be louder than the initial noise floor.
+    // Treat a sustained flat envelope as background, including during a turn.
+    const loud = !steady && rms > (playback ? Math.max(.028, threshold * 1.8) : threshold);
+    if (!playback && !loud) {
+        const weight = steady ? .12 : .025;
+        noiseFloor += (rms - noiseFloor) * weight;
+    }
+    if (!speaking) {
+        preRoll.push(samples);
+        let buffered = preRoll.reduce((sum, item) => sum + item.length, 0);
+        while (buffered > context.sampleRate * .7 && preRoll.length > 1) buffered -= preRoll.shift().length;
+        loudMs = loud ? loudMs + duration : 0;
+        if (loudMs < (playback ? 150 : 60)) return;
+        if (playback) {
+            stopPlayback(); ws.send(JSON.stringify({type:'interrupt'}));
+        }
+        speaking = true; chunks = preRoll; sampleCount = buffered; preRoll = [];
+        voicedMs = loudMs; quietMs = 0; loudMs = 0; show('Listening to you');
+        return;
+    }
+    chunks.push(samples); sampleCount += samples.length;
+    if (loud) voicedMs += duration;
+    loudMs = loud ? loudMs + duration : 0;
+    quietMs = loudMs >= 60 ? 0 : quietMs + duration;
+    const pause = voicedMs >= 1400 ? quickPauseMs : endPauseMs;
+    if (quietMs >= pause || sampleCount >= context.sampleRate * 19.8) sendTurn();
+}
+start.onclick = async () => {
+    start.disabled = true; error.textContent = '';
+    noiseFloor = .003; calibration = []; levels = [];
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:false}});
+        context = new AudioContext(); await context.resume();
+        const source = context.createMediaStreamSource(stream);
+        const mute = context.createGain(); mute.gain.value = 0; mute.connect(context.destination);
+        if (context.audioWorklet) {
+            const code = `class Capture extends AudioWorkletProcessor {constructor(){super();this.buffer=new Float32Array(Math.round(sampleRate*.02));this.offset=0;}process(inputs){const samples=inputs[0]?.[0];if(samples){for(const sample of samples){this.buffer[this.offset++]=sample;if(this.offset===this.buffer.length){this.port.postMessage(this.buffer);this.offset=0;}}}return true;}} registerProcessor('swagat-capture',Capture);`;
+            const url = URL.createObjectURL(new Blob([code], {type:'application/javascript'}));
+            try { await context.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+            capture = new AudioWorkletNode(context,'swagat-capture');
+            capture.port.onmessage = event => receiveSamples(new Float32Array(event.data));
+            source.connect(capture); capture.connect(mute);
+        } else {
+            processor = context.createScriptProcessor(4096,1,1);
+            source.connect(processor); processor.connect(mute);
+            processor.onaudioprocess = event => receiveSamples(new Float32Array(event.inputBuffer.getChannelData(0)));
+        }
+        mic.hidden = false;
+        ws = new WebSocket('ws://' + location.host + '/conversation');
+        ws.onopen = () => { started = true; busy = true; stop.disabled = false; show('Starting conversation'); };
+        ws.onmessage = event => {
+            try {
+                const message = JSON.parse(event.data);
+                if (message.type === 'transcript') {
+                    document.querySelector('#transcript-panel').hidden = false;
+                    document.querySelector('#transcript').textContent = message.text;
+                } else if (message.type === 'pin_required') {
+                    privateEntry(true); show('Enter your private PIN'); reply.textContent = message.text;
+                    document.querySelector('#flow-state').textContent = 'Stage: private PIN verification';
+                } else if (message.type === 'reply') {
+                    if (pinRequired) privateEntry(false);
+                    play(message);
+                }
+                else if (message.type === 'error') fail(message.message);
+                else if (message.type === 'ready') { busy = false; resetRecording(); show('Listening'); }
+            } catch { fail('Unable to play the response.'); }
+        };
+        ws.onclose = () => { if (started) { cleanup(); error.textContent = 'Voice connection closed.'; } };
+        ws.onerror = () => { cleanup(); error.textContent = 'Unable to connect to the local voice server.'; };
+    } catch { cleanup(); error.textContent = 'Microphone access failed. Allow permissions and try again.'; }
+};
+stop.onclick = cleanup;
+window.addEventListener('pagehide', cleanup);
+</script></body></html>
