@@ -101,6 +101,9 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   const service = 'mock-service';
   const supervisor = 'mock-supervisor';
   const triage = 'mock-triage';
+  const overview=await invoke('hospitalOverview',{token:supervisor});
+  const validation=await invoke('validateSchedule',{token:supervisor,body:{csv:overview.csv}});
+  await invoke('syncSchedule',{token:supervisor,body:{csv:overview.csv,validationToken:validation.validationToken}});
   const registered = await invoke('registerPatient', { body: { name: 'Contract patient', mobile: '+12025550199', dateOfBirth: '1999-01-01', gender: 'undisclosed' } });
   assert.match(registered.patientId, /^\d+$/);
   async function verify(patientId) {

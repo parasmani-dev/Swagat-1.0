@@ -24,7 +24,7 @@ async function loadCases(message = '') {
       if (item.status === (isTriage ? 'ASSIGNED' : 'OPEN')) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = isTriage ? 'Accept case' : 'Assign to demo triage nurse';
+        button.textContent = isTriage ? 'Accept case' : 'Assign to primary triage nurse';
         button.addEventListener('click', () => changeCase(item.caseId, button));
         card.append(button);
       }

@@ -7,9 +7,18 @@ import { createApiClient } from './client.mjs';
 const root = fileURLToPath(new URL('./public', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
 const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
-export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers } = {}) {
+export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers,apiOrigin='http://127.0.0.1:4100' } = {}) {
   return createServer(async (request, response) => {
     const pathname = request.url.split('?')[0];
+    if(pathname.startsWith('/v1/')){
+      const allowed=/^\/v1\/(?:staff\/(?:hospital|schedule\/(?:validate|sync))|directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:cancel|reschedule))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|book|cancel|review\/reschedule))?)?|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
+      if(!allowed.test(pathname)||!['GET','POST','PATCH'].includes(request.method))return response.writeHead(404,jsonHeaders).end(JSON.stringify({message:'Route unavailable.'}));
+      try{
+        const headers={};for(const name of ['authorization','content-type','idempotency-key'])if(request.headers[name])headers[name]=request.headers[name];
+        const upstream=await fetch(new URL(request.url,apiOrigin),{method:request.method,headers,redirect:'error',signal:AbortSignal.timeout(15000),...(['POST','PATCH'].includes(request.method)?{body:request,duplex:'half'}:{})});
+        return response.writeHead(upstream.status,jsonHeaders).end(await upstream.text());
+      }catch{return response.writeHead(502,jsonHeaders).end(JSON.stringify({message:'Swagat API unavailable.'}));}
+    }
     const desk = pathname.split('/')[1];
     const deskApi = desk === 'staff' ? supervisorApi : desk === 'triage' ? triageApi : undefined;
     if (deskApi && request.method === 'GET' && pathname === '/' + desk + '/cases') {
@@ -48,8 +57,8 @@ export function createWebServer({ supervisorApi, triageApi, listUnansweredTransf
       }
       return;
     }
-    const pages = { '/': '/index.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
-    const requested = (pathname === '/' || (deskApi && pathname === '/' + desk)) ? pages[pathname] : pathname;
+    const pages = { '/': '/index.html','/hospital':'/hospital.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
+    const requested = (pathname === '/'||pathname==='/hospital'|| (deskApi && pathname === '/' + desk)) ? pages[pathname] : pathname;
     const path = join(root, requested);
     try {
       if ((!supervisorApi && path === join(root, 'supervisor.html')) ||
@@ -78,5 +87,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     desks.listUnansweredTransfers = () => requestOutcomes('/unanswered-transfers');
   }
-  createWebServer(desks).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
+  createWebServer({...desks,apiOrigin:'http://127.0.0.1:'+Number(process.env.MOCK_API_PORT??4100)}).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
 }

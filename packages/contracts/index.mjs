@@ -10,6 +10,12 @@ const object = (properties, required = Object.keys(properties)) =>
   ({ type: 'object', additionalProperties: false, required, properties });
 
 export const schemas = {
+  ScheduleUpload: object({csv:{...string,maxLength:2000000}}),
+  ScheduleSync: object({csv:{...string,maxLength:2000000},validationToken:string}),
+  ScheduleValidation: object({valid:boolean,rows:{type:'number'},changedSlots:{type:'number'},booked:{type:'number'},validationToken:string}),
+  ScheduleSynced: object({synced:boolean,changedSlots:{type:'number'}}),
+  TriageNurse: object({staffId:string,name:string,enabled:boolean,coverageDepartmentIds:{type:'array',items:string},dutyStatus:choice('NOT_CONFIGURED')}),
+  HospitalOverview: object({hospital:{type:'object',additionalProperties:true},departments:{type:'array',items:{type:'object',additionalProperties:true}},doctors:{type:'array',items:{type:'object',additionalProperties:true}},nurses:list('TriageNurse'),directory:{type:'array',items:{type:'object',additionalProperties:true}},patients:{type:'array',items:ref('Patient')},slots:{type:'array',items:{type:'object',additionalProperties:true}},events:{type:'array',items:{type:'object',additionalProperties:true}},storage:string,csv:string}),
   Registration: object({ name: string, dateOfBirth: date, gender: string, mobile: { type: 'string', pattern: '^\\+[1-9][0-9]{7,14}$' } }),
   Patient: object({ patientId: id, name: string }),
   VerificationStart: object({ patientId: id }),
@@ -57,6 +63,9 @@ export const schemas = {
 
 // Method, path, operation ID, response schema, options.
 export const operations = [
+  ['GET','/staff/hospital','hospitalOverview','HospitalOverview',{auth:'supervisor',postgresOnly:true}],
+  ['POST','/staff/schedule/validate','validateSchedule','ScheduleValidation',{auth:'supervisor',input:'ScheduleUpload',postgresOnly:true}],
+  ['POST','/staff/schedule/sync','syncSchedule','ScheduleSynced',{auth:'supervisor',input:'ScheduleSync',postgresOnly:true}],
   ['POST', '/patients', 'registerPatient', 'Patient', { input: 'Registration', success: 201 }],
   ['POST', '/verification/challenges', 'startVerification', 'Challenge', { input: 'VerificationStart', success: 201 }],
   ['POST', '/verification/confirm', 'verifyPatient', 'PatientSession', { input: 'Verification' }],

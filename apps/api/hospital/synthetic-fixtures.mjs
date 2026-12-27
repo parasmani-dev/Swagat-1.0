@@ -1,6 +1,4 @@
-import { readFileSync } from 'node:fs';
-
-const fixture = JSON.parse(readFileSync(new URL('../../../fixtures/hospital.json', import.meta.url), 'utf8'));
+import { activeFixture as fixture } from './active-fixture.mjs';
 
 export const diagnosticOrders = fixture.diagnosticOrders;
 export const diagnosticSlots = fixture.diagnosticSlots;

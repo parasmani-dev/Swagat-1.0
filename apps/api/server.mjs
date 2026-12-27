@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { activeFixture as fixture } from './hospital/active-fixture.mjs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { makeOpenApi, operations, validateInput } from '../../packages/contracts/index.mjs';
 import { slotEligibility, publicSlot } from './hospital/slot-eligibility.mjs';
 
-const fixture = JSON.parse(readFileSync(new URL('../../fixtures/hospital.json', import.meta.url), 'utf8'));
 const routes = operations.map(([method, path, operation, optionsSchema, options]) => ({
   method, operation, options, pattern: new RegExp('^/v1' + path.replace(/\{(\w+)\}/g, '(?<$1>[^/]+)') + '$'),
 }));
@@ -26,12 +25,12 @@ function json(response, status, value) {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   response.end(JSON.stringify(value));
 }
-async function bodyFrom(request) {
+async function bodyFrom(request,limit=8192) {
   let length = 0;
   const chunks = [];
   for await (const chunk of request) {
     length += chunk.length;
-    if (length > 8192) reject(400, 'INPUT_TOO_LARGE', 'Request exceeds 8 KB.');
+    if (length > limit) reject(400, 'INPUT_TOO_LARGE', 'Request exceeds the allowed size.');
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString()); }
@@ -52,7 +51,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   const receipts = new Map();
   const notificationClaims = new Map();
   const events = [];
-  let nextPatient = 100001 + patients.length;
+  let nextPatient = Math.max(100000,...patients.map(p=>Number(p.patientId)))+1;
 
   async function authenticate(request, role) {
     if (!role) return null;
@@ -252,7 +251,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         const params = match.groups ?? {};
         if (params.patientId && !/^\d+$/.test(params.patientId)) reject(400, 'INVALID_INPUT', 'Patient ID must contain digits only.');
         if (options.query && url.searchParams.has(options.query) && !url.searchParams.get(options.query).trim()) reject(400, 'INVALID_INPUT', 'Query value cannot be empty.');
-        const body = options.input ? await bodyFrom(request) : undefined;
+        const body = options.input ? await bodyFrom(request,['validateSchedule','syncSchedule'].includes(operation)?2200000:8192) : undefined;
         const problem = options.input && validateInput(options.input, body);
         if (problem) reject(400, 'INVALID_INPUT', problem);
         const handler = scheduling?.[operation] ?? handlers[operation];
@@ -277,7 +276,10 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
   const ownedPool = !pool;
   if (!pool) {
     const { Pool } = await import('pg');
-    pool = new Pool({ connectionString });
+    const schema=process.env.SWAGAT_DATABASE_SCHEMA??(fixture.hospital?.profile==='care'?'swagat_care':null);
+    if(schema&&!/^[a-z][a-z0-9_]{0,62}$/.test(schema))throw new Error('Invalid SWAGAT_DATABASE_SCHEMA');
+    if(schema){const setup=new Pool({connectionString});try{await setup.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);}finally{await setup.end();}}
+    pool = new Pool({ connectionString,...(schema?{options:`-c search_path=${schema}`}:{}) });
   }
   try {
     const access = createPostgresAccess(pool, { provider: verificationProvider ?? createDemoVerificationProvider(), serviceToken, reject });
@@ -291,7 +293,9 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     const reportDelays = createReportDelayNotifications(pool, reject);
     const { createAppointmentNotifications } = await import('./persistence/appointment-notifications.mjs');
     const appointmentNotifications = createAppointmentNotifications(pool, reject);
-    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications }, mode: 'postgres' });
+    const {createScheduleAllocations}=await import('./hospital/schedule-allocations.mjs');
+    const sheet=createScheduleAllocations(pool,reject);
+    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications,...sheet }, mode: 'postgres' });
     if (ownedPool) server.once('close', () => pool.end());
     return server;
   } catch (error) {

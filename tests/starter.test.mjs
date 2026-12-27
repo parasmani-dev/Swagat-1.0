@@ -106,7 +106,10 @@ test('demo staff routes require opt-in and reflect assignment, acceptance and no
   const change = (path, headers = { 'content-type': 'application/json' }) =>
     fetch(web + path, { method: 'POST', headers, body: '{}' });
   for (const path of ['/staff', '/triage']) {
-    assert.match(await (await fetch(web + path)).text(), /Local demo only/);
+    const page=await (await fetch(web + path)).text();
+    assert.match(page,/fictional/i);
+    assert.match(page,/acceptance.*(?:telephone|connection)/i);
+    assert.doesNotMatch(page,/Local demo only/);
   }
   const assign = '/staff/cases/' + caseItem.caseId + '/assign';
   const accept = '/triage/cases/' + caseItem.caseId + '/accept';
