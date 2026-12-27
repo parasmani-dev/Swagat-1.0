@@ -3,6 +3,21 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 export function createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersion = 'v22.0', fetcher = fetch } = {}) {
   if (!accessToken || !phoneNumberId) throw new TypeError('Meta accessToken and phoneNumberId are required');
   return {
+    async sendText({ recipient, text }) {
+      if (!/^[1-9][0-9]{7,14}$/.test(recipient)) throw new TypeError('Expected an international WhatsApp number');
+      if (typeof text !== 'string' || !text.trim() || text.length > 4096) throw new TypeError('Invalid WhatsApp reply');
+      const response = await fetcher(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(5000),
+        body: JSON.stringify({ messaging_product: 'whatsapp', to: recipient, type: 'text',
+          text: { body: text, preview_url: false } }),
+      });
+      if (!response.ok) throw new Error('WhatsApp reply was rejected');
+      const { messages } = await response.json();
+      if (!messages?.[0]?.id) throw new Error('WhatsApp did not acknowledge the reply');
+      return { messageId: messages[0].id };
+    },
     async sendTemplate({ idempotencyKey, recipient, template, language = 'en_US', parameters = [] }) {
       if (!/^\+[1-9][0-9]{7,14}$/.test(recipient)) throw new Error('Recipient must be an international phone number');
       const response = await fetcher(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {

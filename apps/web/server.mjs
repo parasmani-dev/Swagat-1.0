@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApiClient } from './client.mjs';
+import { createWhatsAppReplies } from './whatsapp-replies.mjs';
 
 const root = fileURLToPath(new URL('./public', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
@@ -17,9 +18,10 @@ async function readBody(request) {
   }
   return Buffer.concat(chunks);
 }
-export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers, patientBaseUrl, apiOrigin = patientBaseUrl ?? "http://127.0.0.1:4100" } = {}) {
+export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers, patientBaseUrl, whatsappWebhook, apiOrigin = patientBaseUrl ?? "http://127.0.0.1:4100" } = {}) {
   return createServer(async (request, response) => {
     const pathname = request.url.split('?')[0];
+    if (whatsappWebhook && pathname === '/webhooks/whatsapp') return whatsappWebhook(request, response);
     if (patientBaseUrl && request.method === 'GET' && pathname === '/patient-mode') {
       try {
         const health = await fetch(new URL('/health', patientBaseUrl), { signal: AbortSignal.timeout(3000) });
@@ -132,9 +134,9 @@ export function createWebServer({ supervisorApi, triageApi, listUnansweredTransf
   });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.WEB_PORT ?? 4173);
+  const port = Number(process.env.PORT ?? process.env.WEB_PORT ?? 4173);
   const clientOptions = {
-    baseUrl: 'http://127.0.0.1:' + Number(process.env.MOCK_API_PORT ?? 4100) + '/v1',
+    baseUrl: (process.env.SWAGAT_API_URL ?? ('http://127.0.0.1:' + Number(process.env.MOCK_API_PORT ?? 4100) + '/v1')).replace(/\/+$/, ''),
     fetcher: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(3000) }),
   };
   const desks = process.env.SWAGAT_ENABLE_MOCK_STAFF === '1' ? {
@@ -149,5 +151,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     desks.listUnansweredTransfers = () => requestOutcomes('/unanswered-transfers');
   }
-  createWebServer({ ...desks, patientBaseUrl: clientOptions.baseUrl }).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
+  const whatsappWebhook = process.env.SWAGAT_WHATSAPP_REPLIES === '1' ? createWhatsAppReplies({
+    verifyToken: process.env.META_WEBHOOK_VERIFY_TOKEN,
+    appSecret: process.env.META_APP_SECRET,
+    accessToken: process.env.META_WHATSAPP_ACCESS_TOKEN,
+    phoneNumberId: process.env.META_WHATSAPP_PHONE_NUMBER_ID,
+    apiVersion: process.env.META_WHATSAPP_API_VERSION || undefined,
+    portalUrl: process.env.SWAGAT_PUBLIC_PORTAL_URL,
+  }) : undefined;
+  const host = process.env.WEB_HOST ?? '127.0.0.1';
+  createWebServer({ ...desks, whatsappWebhook, patientBaseUrl: clientOptions.baseUrl }).listen(port, host,
+    () => console.log('Swagat web listening on port ' + port));
 }

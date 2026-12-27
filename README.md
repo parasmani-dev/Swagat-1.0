@@ -13,6 +13,12 @@ The older `100001`/`DR001`/2030 examples below describe the explicitly isolated 
 
 Phone-first patient access. The live phone demo uses an Exotel test number and Pipecat to send help requests to the mock staff queue. A Twilio fixture is also available for local development. The PWA gives patients self-service, and WhatsApp consumes confirmed appointment events.
 
+### WhatsApp inbound replies
+
+Set `SWAGAT_WHATSAPP_REPLIES=1` and configure the Meta credentials and public HTTPS portal URL listed in `.env.example` on the web service. Subscribe the Meta app to messages and use `https://<web-host>/webhooks/whatsapp` as the callback. For separate web and API services, set the web service's `SWAGAT_API_URL` to the shared API base ending in `/v1`. Set `WEB_HOST=0.0.0.0` when the web service needs to accept traffic through a hosting platform.
+
+Inbound text replies provide help and direct patients to the authenticated portal for bookings and reports. Appointment notifications use the separate consent-gated worker. Webhook reply deduplication is bounded to the running web process, so a retry after a restart or an ambiguous send outcome can repeat a reply. To disable the inbound path, unset `SWAGAT_WHATSAPP_REPLIES`.
+
 ## Run the local starter
 
 Use Node 24.22.3 or later. The in-memory starter uses built-in Node modules. Run `npm ci` for PostgreSQL mode.
