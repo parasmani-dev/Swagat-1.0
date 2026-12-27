@@ -1,0 +1,49 @@
+name: Frontend deployment checks
+on:
+  pull_request:
+  push:
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:frontend
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:frontend:browser
+  accounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: swagat
+          POSTGRES_PASSWORD: test_only
+          POSTGRES_DB: swagat_accounts
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U swagat -d swagat_accounts"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://swagat:test_only@127.0.0.1:5432/swagat_accounts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run test:accounts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:accounts:browser

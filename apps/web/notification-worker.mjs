@@ -5,7 +5,7 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
   const deliver = createWhatsAppNotificationWorker({ serviceApi, sender, clock });
   async function deliverReportDelay(event) {
     if (!serviceApi.claimReportDelay || !serviceApi.reportDelayCallback) return { status: 'SKIPPED', reason: 'DELAY_ROUTING_UNAVAILABLE' };
-    const route = await serviceApi.claimReportDelay(event.eventId);
+    const route = await serviceApi.claimReportDelay(event.eventId, sender.tracksMetaDelivery);
     if (route.channel === 'NONE') return { status: 'SKIPPED', reason: route.reason };
     // Recheck the current consent and report state immediately before dispatch.
     const current = await serviceApi.reportDelayRoute(event.eventId);
@@ -19,7 +19,9 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
       const message = { idempotencyKey: event.eventId, recipient: current.recipient, patientId: event.patientId, template: 'swagat_report_delayed' };
       const result = current.channel === 'SMS' ? await channelSender.sendMessage({ ...message, body: 'Swagat: There is an update to your hospital appointment. Sign in to the patient portal or call Swagat to review your options.' }) : await channelSender.sendTemplate(message);
       if (!['SENT', 'DELIVERED'].includes(result.status)) throw new Error('Notification delivery failed');
-      return { status: result.status, channel: current.channel };
+      return { status: result.status, channel: current.channel,
+        ...(current.channel === 'WHATSAPP' && sender.tracksMetaDelivery && { messageId: result.messageId }),
+      };
     } catch {
       await serviceApi.recordDelivery(event.eventId, 'FAILED');
       const callback = await serviceApi.reportDelayCallback(event.eventId);
@@ -44,10 +46,15 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
   }
   return async function runOnce() {
     const results = [];
-    for (const event of await serviceApi.events()) {
+    // Prefer the indexed pending queries. The full event ledger remains a compatibility
+    // fallback for the mock API, but production PostgreSQL should never scan it every poll.
+    const events = serviceApi.pendingEvents
+      ? [...await serviceApi.pendingEvents('appointments'), ...await serviceApi.pendingEvents('reports')]
+      : await serviceApi.events();
+    for (const event of events) {
       const result = event.type === 'report.delayed' ? await deliverReportDelay(event) : await deliverAppointment(event);
       if (result.status === 'SENT' || result.status === 'DELIVERED') {
-        await serviceApi.recordDelivery(event.eventId, result.status, event.type === 'report.delayed' ? undefined : result.messageId);
+        await serviceApi.recordDelivery(event.eventId, result.status, result.messageId);
       }
       results.push({ eventId: event.eventId, ...result });
     }

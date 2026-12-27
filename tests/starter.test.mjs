@@ -198,7 +198,7 @@ test('phone rate limiter blocks repeated callers within its window', () => {
 
 test('patient portal serves the installable shell and shared client surface', async t => {
   const origin = await start(t, createWebServer());
-  const page = await fetch(origin + '/');
+  const page = await fetch(origin + '/patient');
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Swagat patient portal/);
   const manifest = await fetch(origin + '/manifest.json');

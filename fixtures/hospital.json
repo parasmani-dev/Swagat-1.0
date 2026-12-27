@@ -1,4 +1,169 @@
 {
+  "emergencyDepartment": {
+    "departmentId": "emergency",
+    "departmentCode": "ED",
+    "name": "Emergency Department",
+    "location": "Emergency Entrance, Ground Floor",
+    "timeZone": "Asia/Kolkata",
+    "appointmentBooking": false,
+    "doctors": [
+      {
+        "doctorId": "ED001",
+        "name": "Dr. Tara Srinivasan",
+        "role": "Emergency duty lead"
+      },
+      {
+        "doctorId": "ED002",
+        "name": "Dr. Sameer Bhatia",
+        "role": "Emergency duty lead"
+      },
+      {
+        "doctorId": "ED003",
+        "name": "Dr. Isha Reddy",
+        "role": "Emergency duty lead"
+      },
+      {
+        "doctorId": "ED004",
+        "name": "Dr. Karan Joshi",
+        "role": "Emergency duty lead"
+      },
+      {
+        "doctorId": "ED005",
+        "name": "Dr. Priya Nair",
+        "role": "Emergency duty lead"
+      },
+      {
+        "doctorId": "ED006",
+        "name": "Dr. Aman Sethi",
+        "role": "Emergency duty lead"
+      },
+      {
+        "doctorId": "ED007",
+        "name": "Dr. Kavya Shah",
+        "role": "Emergency duty clinician"
+      },
+      {
+        "doctorId": "ED008",
+        "name": "Dr. Ritesh Sen",
+        "role": "Emergency duty clinician"
+      },
+      {
+        "doctorId": "ED009",
+        "name": "Dr. Mehul Rao",
+        "role": "Emergency duty clinician"
+      },
+      {
+        "doctorId": "ED010",
+        "name": "Dr. Sneha Das",
+        "role": "Emergency duty clinician"
+      },
+      {
+        "doctorId": "ED011",
+        "name": "Dr. Varun Kale",
+        "role": "Emergency duty clinician"
+      },
+      {
+        "doctorId": "ED012",
+        "name": "Dr. Naina Thomas",
+        "role": "Emergency duty clinician"
+      }
+    ],
+    "weeklyShifts": [
+      {
+        "shiftId": "ED-DAY-A",
+        "weekdays": [
+          1,
+          3,
+          5,
+          7
+        ],
+        "startsLocal": "06:00",
+        "endsLocal": "14:00",
+        "endsNextDay": false,
+        "leadDoctorId": "ED001",
+        "dutyDoctorId": "ED007"
+      },
+      {
+        "shiftId": "ED-DAY-B",
+        "weekdays": [
+          2,
+          4,
+          6
+        ],
+        "startsLocal": "06:00",
+        "endsLocal": "14:00",
+        "endsNextDay": false,
+        "leadDoctorId": "ED002",
+        "dutyDoctorId": "ED008"
+      },
+      {
+        "shiftId": "ED-EVE-A",
+        "weekdays": [
+          1,
+          3,
+          5,
+          7
+        ],
+        "startsLocal": "14:00",
+        "endsLocal": "22:00",
+        "endsNextDay": false,
+        "leadDoctorId": "ED003",
+        "dutyDoctorId": "ED009"
+      },
+      {
+        "shiftId": "ED-EVE-B",
+        "weekdays": [
+          2,
+          4,
+          6
+        ],
+        "startsLocal": "14:00",
+        "endsLocal": "22:00",
+        "endsNextDay": false,
+        "leadDoctorId": "ED004",
+        "dutyDoctorId": "ED010"
+      },
+      {
+        "shiftId": "ED-NIGHT-A",
+        "weekdays": [
+          1,
+          3,
+          5,
+          7
+        ],
+        "startsLocal": "22:00",
+        "endsLocal": "06:00",
+        "endsNextDay": true,
+        "leadDoctorId": "ED005",
+        "dutyDoctorId": "ED011"
+      },
+      {
+        "shiftId": "ED-NIGHT-B",
+        "weekdays": [
+          2,
+          4,
+          6
+        ],
+        "startsLocal": "22:00",
+        "endsLocal": "06:00",
+        "endsNextDay": true,
+        "leadDoctorId": "ED006",
+        "dutyDoctorId": "ED012"
+      }
+    ],
+    "arrivalChannels": [
+      "walk-in",
+      "ambulance"
+    ],
+    "operatingHours": "24/7",
+    "workflow": [
+      "Arrival and intake",
+      "Triage by clinical staff",
+      "Assessment by the duty team",
+      "Discharge, observation, admission or transfer as decided by clinical staff"
+    ],
+    "handoverMinutes": 15
+  },
   "departments": [
     {
       "departmentId": "general",

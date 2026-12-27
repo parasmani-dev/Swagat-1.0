@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {Pool} from 'pg';
+import {startApplication} from '../apps/web/application-server.mjs';
+process.env.SWAGAT_HOSPITAL_DATASET='care';
+test('deployed accounts use the Care database, enforce roles, and preserve sessions and bookings across restart',{skip:!process.env.TEST_DATABASE_URL},async t=>{
+ const admin=new Pool({connectionString:process.env.TEST_DATABASE_URL});const schema='accounts_test_'+randomUUID().replaceAll('-','');await admin.query('CREATE SCHEMA '+schema);const pool=new Pool({connectionString:process.env.TEST_DATABASE_URL,options:'-c search_path='+schema});
+ const origin='http://127.0.0.1:0',setupCode=randomUUID()+randomUUID(),env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:origin,ALLOW_INSECURE_LOCALHOST:'true',SUPERVISOR_SETUP_CODE:setupCode};let app;
+ t.after(async()=>{await app?.stop();await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();});
+ const start=async()=>{app=await startApplication({pool,env,clock:()=>Date.parse('2026-12-27T00:00:00Z')});return 'http://127.0.0.1:'+app.server.address().port;};let base=await start();
+ async function call(path,{body,session,csrf=true,method=body?'POST':'GET',headers={}}={}){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json',origin}:{}),...(session?{cookie:session.cookie,...(csrf?{'x-csrf-token':session.csrfToken}:{})}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();return {status:response.status,data:result,cookie:response.headers.get('set-cookie')?.split(';')[0],csrfToken:result.csrfToken};}
+ const password='Deployment Test Password 42!';
+ assert.equal((await call('/auth/supervisor/register',{body:{name:'Wrong',email:'wrong@example.test',password,setupCode:'incorrect'}})).status,403);
+ const supervisor=await call('/auth/supervisor/register',{body:{name:'Supervisor',email:'supervisor@example.test',password,setupCode}});assert.equal(supervisor.status,201);assert(supervisor.cookie);assert(!('token' in supervisor.data));
+ assert.equal((await call('/auth/supervisor/register',{body:{name:'Second',email:'second@example.test',password,setupCode}})).status,403);
+ const hospital=await call('/v1/staff/hospital',{session:supervisor});assert.equal(hospital.status,200);assert.equal(hospital.data.doctors.length,16);assert.equal(hospital.data.slots.length,3162);
+ const patient=await call('/auth/patient/register',{body:{name:'New Patient',email:'patient@example.test',password,mobile:'+12025559871',dateOfBirth:'1994-02-01',gender:'undisclosed'}});assert.equal(patient.status,201);assert.match(patient.data.user.patientId,/^\d+$/);
+ assert.equal((await call('/v1/staff/hospital',{session:patient})).status,403);assert.equal((await call('/v1/staff/hospital',{headers:{authorization:'Bearer mock-supervisor'}})).status,401);
+ assert.equal((await call('/patient-api/appointments')).status,401);assert.equal((await call('/v1/verification/challenges',{body:{patientId:'200001'}})).status,403);
+ const slots=await call('/patient-api/slots?doctorId='+hospital.data.doctors[0].doctorId,{session:patient});assert.equal(slots.status,200);assert(slots.data.length);
+ const input={slotId:slots.data[0].slotId,confirmedByPatient:true};
+ assert.equal((await call('/patient-api/appointments',{session:patient,body:input,csrf:false,headers:{'idempotency-key':randomUUID()}})).status,403);
+ const booking=await call('/patient-api/appointments',{session:patient,body:input,headers:{'idempotency-key':randomUUID()}});assert.equal(booking.status,201);
+ const replacement=slots.data[1];assert(replacement);
+ const moveKey=randomUUID(),movePath='/patient-api/appointments/'+booking.data.appointmentId+'/reschedule';
+ const moved=await call(movePath,{session:patient,body:{slotId:replacement.slotId,confirmedByPatient:true},headers:{'idempotency-key':moveKey}});assert.equal(moved.status,200);assert.equal(moved.data.appointmentId,booking.data.appointmentId);assert.equal(moved.data.slotId,replacement.slotId);
+ const retried=await call(movePath,{session:patient,body:{slotId:replacement.slotId,confirmedByPatient:true},headers:{'idempotency-key':moveKey}});assert.deepEqual(retried.data,moved.data);
+ const availableAgain=await call('/patient-api/slots?doctorId='+hospital.data.doctors[0].doctorId,{session:patient});assert(availableAgain.data.some(slot=>slot.slotId===input.slotId));
+ const moveEvents=await pool.query("SELECT 1 FROM swagat_events WHERE payload->>'appointmentId'=$1 AND payload->>'type'='appointment.rescheduled'",[booking.data.appointmentId]);assert.equal(moveEvents.rowCount,1);
+ const others=await call('/auth/patient/register',{body:{name:'Other Patient',email:'other@example.test',password,mobile:'+12025559872',dateOfBirth:'1992-03-04'}});assert.equal(others.status,201);assert.equal((await call('/patient-api/appointments/'+booking.data.appointmentId,{session:others})).status,404);
+ assert.equal((await call('/patient-api/appointments',{session:others,body:input,headers:{'idempotency-key':randomUUID()}})).status,201);
+ assert.equal((await call(movePath,{session:patient,body:input,headers:{'idempotency-key':randomUUID()}})).status,409);
+ assert.equal((await call('/patient-api/appointments/'+booking.data.appointmentId,{session:patient})).data.slotId,replacement.slotId);
+ assert.equal((await call(movePath,{session:others,body:input,headers:{'idempotency-key':randomUUID()}})).status,404);
+ const invite=await call('/auth/invitations',{session:supervisor,body:{role:'triage',email:'nurse@example.test',staffId:hospital.data.nurses[0].staffId}});assert.equal(invite.status,201);
+ const nurse=await call('/auth/triage/register',{body:{name:'Nurse',email:'nurse@example.test',password,invitation:invite.data.invitation}});assert.equal(nurse.status,201);assert.equal((await call('/v1/staff/hospital',{session:nurse})).status,403);assert.equal((await call('/v1/escalations',{session:nurse})).status,200);
+ const retry=await call('/auth/triage/register',{body:{name:'Nurse',email:'nurse@example.test',password,invitation:invite.data.invitation}});assert.equal(retry.status,403);
+ const linkedInvite=await call('/auth/invitations',{session:supervisor,body:{role:'patient',email:'seeded@example.test',patientId:hospital.data.patients[0].patientId}});assert.equal(linkedInvite.status,201);const linked=await call('/auth/patient/register',{body:{name:'Dataset Patient',email:'seeded@example.test',password,invitation:linkedInvite.data.invitation}});assert.equal(linked.status,201);assert.equal(linked.data.user.patientId,hospital.data.patients[0].patientId);
+ const validate=await call('/v1/staff/schedule/validate',{session:supervisor,body:{csv:hospital.data.csv}});assert.equal(validate.status,200);assert.equal(validate.data.changedSlots,0);
+ const hashes=await pool.query('SELECT password_hash FROM swagat_accounts');assert(hashes.rows.every(row=>row.password_hash.startsWith('scrypt$')&&!row.password_hash.includes(password)));
+ await app.stop();app=null;base=await start();assert.equal((await call('/auth/me',{session:patient})).status,200);const persisted=await call('/patient-api/appointments',{session:patient});assert(persisted.data.some(a=>a.appointmentId===booking.data.appointmentId));
+ assert.equal((await call('/auth/logout',{session:patient,body:{}})).status,200);assert.equal((await call('/auth/me',{session:patient})).status,401);
+ assert.equal((await call('/auth/login',{body:{email:'patient@example.test',password:'Wrong Password 42!',role:'patient'}})).status,401);assert.equal((await call('/auth/login',{body:{email:'patient@example.test',password,role:'patient'}})).status,200);
+ for(let i=0;i<9;i++){const result=await call('/auth/login',{body:{email:'nobody@example.test',password,role:'patient'}});if(i===8)assert.equal(result.status,429);}
+ const calling=await call('/calling-config');assert.equal(calling.data.phone.available,false);assert.equal(calling.data.browser.available,false);
+});

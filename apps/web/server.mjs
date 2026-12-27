@@ -1,32 +1,52 @@
 import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join } from 'node:path';
+import { extname, join, resolve, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApiClient } from './client.mjs';
+import {callingConfiguration} from './voice-gateway.mjs';
 
 const root = fileURLToPath(new URL('./public', import.meta.url));
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2':'font/woff2', '.png':'image/png', '.svg':'image/svg+xml' };
 const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
-const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|verification\/(?:challenges|confirm)|appointments(?:\/[a-zA-Z0-9-]+(?:\/reschedule)?)?)$/;
+const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm|pin)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:reschedule|cancel))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|visit-options|book|cancel|review\/reschedule))?)?|staff\/(?:hospital|schedule\/(?:validate|sync))|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
 
-export function createWebServer({
+export function createWebHandler({
   supervisorApi, triageApi, listUnansweredTransfers,
   patientApiOrigin = 'http://127.0.0.1:4100',
+  phoneNumber=process.env.SWAGAT_RECEPTION_PHONE??'080 4027 0332',
+  environment=process.env.NODE_ENV??'development',
 } = {}) {
-  return createServer(async (request, response) => {
-    const pathname = request.url.split('?')[0];
-    if (pathname.startsWith('/v1/')) {
-      if (!patientPaths.test(pathname) || !['GET', 'POST'].includes(request.method)) {
+  return async (request, response) => {
+    response.setHeader('X-Content-Type-Options','nosniff');
+    response.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+    response.setHeader('X-Frame-Options','SAMEORIGIN');
+    response.setHeader('Permissions-Policy','microphone=(), camera=(), geolocation=()');
+    response.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
+    let pathname;
+    try{pathname=decodeURIComponent(request.url.split('?')[0]);if(pathname.includes('\0')||pathname.includes('\\'))throw Error();}catch{return response.writeHead(400,jsonHeaders).end(JSON.stringify({message:'Invalid request path.'}));}
+    if(pathname==='/frontend-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify({environment,backendConfigured:!!patientApiOrigin,calling:'placeholder'}));
+    if(pathname==='/calling-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify(callingConfiguration({phoneNumber})));
+    if(pathname==='/patient-mode'&&request.method==='GET'){
+      if(!patientApiOrigin)return response.writeHead(503,jsonHeaders).end(JSON.stringify({message:'Patient services are not connected yet. This frontend is ready for backend integration.'}));
+      try{const upstream=await fetch(new URL('/health',patientApiOrigin),{signal:AbortSignal.timeout(5000)});if(!upstream.ok)throw Error();const health=await upstream.json();return response.writeHead(200,jsonHeaders).end(JSON.stringify({patientPin:!!health.patientPin,profile:health.profile,diagnostics:health.mode==='postgres',mode:health.mode}));}
+      catch{return response.writeHead(502,jsonHeaders).end(JSON.stringify({message:'Hospital API unavailable.'}));}
+    }
+    const proxyPath=pathname.startsWith('/patient-api/')?'/v1/'+pathname.slice('/patient-api/'.length):pathname;
+    if (proxyPath.startsWith('/v1/')) {
+      const patientOnly=pathname.startsWith('/patient-api/')&&!/^\/v1\/(?:directory\/|slots(?:$)|verification\/|appointments(?:\/|$)|diagnostic-orders(?:\/|$))/.test(proxyPath);
+      if (patientOnly || !patientPaths.test(proxyPath) || !['GET', 'POST','PATCH'].includes(request.method)) {
         return response.writeHead(404, jsonHeaders).end(JSON.stringify({ message: 'Route unavailable.' }));
       }
+      if(!patientApiOrigin)return response.writeHead(503,jsonHeaders).end(JSON.stringify({message:'Hospital services are not connected yet. Please check back after integration.'}));
       try {
         const headers = {};
         for (const header of ['authorization', 'content-type', 'idempotency-key']) {
           if (request.headers[header]) headers[header] = request.headers[header];
         }
-        const upstream = await fetch(new URL(request.url, patientApiOrigin), {
+        const target=proxyPath+request.url.slice(pathname.length);
+        const upstream = await fetch(new URL(target, patientApiOrigin), {
           method: request.method, headers, signal: AbortSignal.timeout(5000), redirect: 'error',
-          ...(request.method === 'POST' && { body: request, duplex: 'half' }),
+          ...(['POST','PATCH'].includes(request.method) && { body: request, duplex: 'half' }),
         });
         const body = await upstream.text();
         return response.writeHead(upstream.status, jsonHeaders).end(body);
@@ -72,18 +92,30 @@ export function createWebServer({
       }
       return;
     }
-    const pages = { '/': '/index.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
-    const requested = (pathname === '/' || (deskApi && pathname === '/' + desk)) ? pages[pathname] : pathname;
-    const path = join(root, requested);
+    const pages = { '/': '/workspaces.html','/patient':'/pin.html','/pin':'/pin.html','/reception':'/hospital.html','/hospital':'/hospital.html','/nurse':'/triage.html','/calling':'/browser-call.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
+    if(!['GET','HEAD'].includes(request.method))return response.writeHead(405,{...jsonHeaders,Allow:'GET, HEAD'}).end(JSON.stringify({message:'Method not allowed.'}));
+    const requested = pages[pathname]??pathname;
+    const path = resolve(root,'.'+(requested.startsWith('/')?requested:'/'+requested));
+    const localPath=relative(root,path);
     try {
       if ((!supervisorApi && path === join(root, 'supervisor.html')) ||
-          (!triageApi && path === join(root, 'triage.html'))) throw new Error('not found');
-      if (!path.startsWith(root) || !statSync(path).isFile()) throw new Error('not found');
-      response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' });
-      createReadStream(path).pipe(response);
-    } catch { response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found'); }
-  });
+          (!triageApi && path === join(root, 'triage.html')&&pathname!=='/nurse')) throw new Error('not found');
+      if (localPath.startsWith('..')||isAbsolute(localPath)||localPath.split(/[\\/]/).some(part=>part.startsWith('.'))||!statSync(path).isFile()) throw new Error('not found');
+      response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream','cache-control':['.png','.svg','.woff2'].includes(extname(path))?'public, max-age=86400':'no-cache' });
+      if(request.method==='HEAD')return response.end();
+      createReadStream(path).on('error',()=>response.destroy()).pipe(response);
+    } catch {
+      response.writeHead(404, { 'content-type': 'text/html; charset=utf-8','cache-control':'no-store' });
+      if(request.method==='HEAD')return response.end();
+      return createReadStream(join(root,'not-found.html')).on('error',()=>response.end('Page not found')).pipe(response);
+    }
+  };
 }
+
+export function createWebServer(options) {
+  return createServer(createWebHandler(options));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.WEB_PORT ?? 4173);
   const clientOptions = {

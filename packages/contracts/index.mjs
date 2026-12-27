@@ -1,5 +1,6 @@
 const string = { type: 'string', minLength: 1 };
 const id = { type: 'string', pattern: '^[0-9]+$' };
+const voicePin = { type: 'string', maxLength: 6, pattern: '^[0-9]{6}$' };
 const date = { type: 'string', format: 'date' };
 const timestamp = { type: 'string', format: 'date-time' };
 const boolean = { type: 'boolean' };
@@ -8,16 +9,41 @@ const list = (name) => ({ type: 'array', items: ref(name) });
 const choice = (...values) => ({ type: 'string', enum: values });
 const object = (properties, required = Object.keys(properties)) =>
   ({ type: 'object', additionalProperties: false, required, properties });
+const memoryFields = {
+  stage: choice('doctor_choice', 'date', 'slots', 'confirm', 'done'),
+  doctorId: string, departmentId: string, day: date,
+  time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+  bookedSlot: string, reviewSlot: string,
+};
 
 export const schemas = {
+  VoiceMemory: object(memoryFields, []),
+  VoiceCheckpoint: object(memoryFields, ['stage']),
+  ScheduleUpload: object({csv:{...string,maxLength:2000000}}),
+  ScheduleSync: object({csv:{...string,maxLength:2000000},validationToken:string}),
+  ScheduleValidation: object({valid:boolean,rows:{type:'number'},changedSlots:{type:'number'},booked:{type:'number'},validationToken:string}),
+  ScheduleSynced: object({synced:boolean,changedSlots:{type:'number'}}),
+  TriageNurse: object({staffId:string,name:string,enabled:boolean,coverageDepartmentIds:{type:'array',items:string},dutyStatus:choice('NOT_CONFIGURED')}),
+  HospitalOverview: object({hospital:{type:'object',additionalProperties:true},departments:{type:'array',items:{type:'object',additionalProperties:true}},doctors:{type:'array',items:{type:'object',additionalProperties:true}},nurses:list('TriageNurse'),directory:{type:'array',items:{type:'object',additionalProperties:true}},patients:{type:'array',items:ref('Patient')},slots:{type:'array',items:{type:'object',additionalProperties:true}},events:{type:'array',items:{type:'object',additionalProperties:true}},storage:string,csv:string}),
   Registration: object({ name: string, dateOfBirth: date, gender: string, mobile: { type: 'string', pattern: '^\\+[1-9][0-9]{7,14}$' } }),
   Patient: object({ patientId: id, name: string }),
   VerificationStart: object({ patientId: id }),
   Challenge: object({ challengeId: string }),
   Verification: object({ challengeId: string, code: { type: 'string', pattern: '^[0-9]{6}$' } }),
   PatientSession: object({ patientId: id, accessToken: string }),
-  Department: object({ departmentId: string, name: string }),
-  Doctor: object({ doctorId: string, departmentId: string, name: string }),
+  VoicePinIdentityCheck: object({ patientId: id, dateOfBirth: date, identityCheck: { const: 'IN_PERSON_PHOTO_ID' } }),
+  VoicePinGrant: object({ verificationId: string }),
+  VoicePin: object({ patientId: id, pin: voicePin, verificationId: {
+    type: 'string', pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  } }),
+  VoiceCall: object({ callId: string }),
+  VoiceVerification: object({ callId: string, patientId: id, pin: voicePin }),
+  VoiceAcknowledgement: object({ ok: { const: true } }),
+  Location: object({ departmentId: string, name: string, floor: string, wing: string }),
+  EmergencyDirectory: object({ location: string, operatingHours: string, onDuty: { type: 'array', items: string } }),
+  DirectoryService: object({ serviceId: string, name: string, kind: string, durationMinutes: { type: 'integer' } }),
+  Department: object({ departmentId: string, name: string, location: string, services: list('DirectoryService') }),
+  Doctor: object({ doctorId: string, departmentId: string, name: string, designation: string, serviceIds: { type: 'array', items: string } }),
   Slot: object({ slotId: string, doctorId: string, startsAt: timestamp, endsAt: timestamp }),
   Booking: object({ slotId: string, confirmedByPatient: { const: true } }),
   Appointment: object({ appointmentId: string, patientId: id, slotId: string,
@@ -26,12 +52,15 @@ export const schemas = {
   DiagnosticCancellation: object({ scope: choice('SCAN', 'REVIEW', 'BOTH'), confirmedByPatient: { const: true }, expectedScanSlotId: string, expectedReviewSlotId: string, reason: { ...string, maxLength: 500 } }, ['scope', 'confirmedByPatient']),
   AppointmentSummary: object({ appointmentId: string, patientId: id, slotId: string, status: choice('CONFIRMED', 'PENDING', 'CANCELLED'), slot: ref('Slot'), kind: choice('CONSULTATION', 'SCAN', 'REVIEW'), diagnosticOrderId: { type: ['string', 'null'] } }),
   EscalationInput: object({
-    summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string, departmentId: string,
+    summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'), callId: string, departmentId: string, browserStartedAt: timestamp,
   }, ['summary', 'priority', 'callId']),
   Assignment: object({ assigneeId: string }),
   EscalationTransition: object({ status: choice('ACCEPTED', 'RESOLVED') }),
   Escalation: object({ caseId: string, summary: string, priority: choice('ROUTINE', 'SENSITIVE', 'EMERGENCY'),
-    callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] } }),
+    departmentId: { type: ['string', 'null'] }, callId: string, status: choice('OPEN', 'ASSIGNED', 'ACCEPTED', 'RESOLVED'), assigneeId: { type: ['string', 'null'] },
+    ...Object.fromEntries(['browserStartedAt', 'browserEndedAt', 'requestedAt', 'assignedAt', 'acceptedAt', 'resolvedAt']
+      .map(key => [key, { anyOf: [timestamp, { type: 'null' }] }])),
+  }, ['caseId', 'summary', 'priority', 'callId', 'status', 'assigneeId']),
   AppointmentEvent: object({
     eventId: string, type: choice('appointment.confirmed', 'appointment.rescheduled', 'appointment.cancelled'),
     appointmentId: string, patientId: id, occurredAt: timestamp,
@@ -50,7 +79,8 @@ export const schemas = {
   WebhookAccepted: object({ success: { const: true } }),
   Consent: object({ whatsappOptIn: boolean }),
   NotificationRecipient: object({ recipient: { anyOf: [{ type: 'string', pattern: '^\\+[1-9][0-9]{7,14}$' }, { type: 'null' }] } }),
-  DiagnosticBooking: object({ scanSlotId: string, reviewSlotId: string, expectedReadyAt: timestamp, confirmedByPatient: { const: true } }),
+  DiagnosticBooking: object({ scanSlotId: string, reviewSlotId: string, expectedReadyAt: timestamp, confirmedByPatient: { const: true }, existingAppointmentId: string },
+    ['scanSlotId', 'reviewSlotId', 'expectedReadyAt', 'confirmedByPatient']),
   ReportUpdate: object({ status: choice('IN_PROGRESS', 'PROCESSING', 'DELAYED', 'READY', 'REQUIRES_STAFF_REVIEW', 'CANCELLED'), expectedReadyAt: timestamp, actualReadyAt: timestamp, delayReason: string }, ['status']),
   DiagnosticReport: object({ orderExternalId: string, status: choice('ORDERED', 'SCHEDULED', 'IN_PROGRESS', 'PROCESSING', 'DELAYED', 'READY', 'REQUIRES_STAFF_REVIEW', 'CANCELLED'), expectedReadyAt: { anyOf: [timestamp, { type: 'null' }] }, actualReadyAt: { anyOf: [timestamp, { type: 'null' }] }, updatedAt: timestamp, isEstimate: boolean, delayReason: string }, ['orderExternalId', 'status', 'expectedReadyAt', 'actualReadyAt', 'updatedAt', 'isEstimate']),
   DiagnosticOrder: object({ orderId: string, patientId: id, report: ref('DiagnosticReport'), scan: { anyOf: [ref('Appointment'), { type: 'null' }] }, review: { anyOf: [ref('Appointment'), { type: 'null' }] }, reviewNeedsReschedule: boolean, requiresStaffFollowUp: boolean, staffFollowUpCaseId: { type: ['string', 'null'] }, reviewApproval: { anyOf: [ref('ReviewApproval'), { type: 'null' }] } }),
@@ -60,10 +90,22 @@ export const schemas = {
 
 // Method, path, operation ID, response schema, options.
 export const operations = [
+  ['GET','/staff/hospital','hospitalOverview','HospitalOverview',{auth:'supervisor',postgresOnly:true}],
+  ['POST','/staff/schedule/validate','validateSchedule','ScheduleValidation',{auth:'supervisor',input:'ScheduleUpload',postgresOnly:true}],
+  ['POST','/staff/schedule/sync','syncSchedule','ScheduleSynced',{auth:'supervisor',input:'ScheduleSync',postgresOnly:true}],
   ['POST', '/patients', 'registerPatient', 'Patient', { input: 'Registration', success: 201 }],
   ['POST', '/verification/challenges', 'startVerification', 'Challenge', { input: 'VerificationStart', success: 201 }],
   ['POST', '/verification/confirm', 'verifyPatient', 'PatientSession', { input: 'Verification' }],
+  ['POST', '/staff/voice-pin/verify-identity', 'verifyPinEnrollmentIdentity', 'VoicePinGrant', { auth: 'pin-reception', input: 'VoicePinIdentityCheck' }],
+  ['POST', '/staff/voice-pin', 'setVoicePin', 'VoiceAcknowledgement', { auth: 'pin-reception', input: 'VoicePin' }],
+  ['POST', '/voice/calls', 'openVoiceCall', 'VoiceCall', { auth: 'service', postgresOnly: true, success: 201 }],
+  ['POST', '/voice/verify', 'verifyVoicePin', 'PatientSession', { auth: 'service', input: 'VoiceVerification', postgresOnly: true }],
+  ['POST', '/voice/end', 'closeVoiceCall', 'VoiceAcknowledgement', { auth: 'service', input: 'VoiceCall', postgresOnly: true }],
+  ['GET', '/voice/memory', 'readVoiceMemory', 'VoiceMemory', { auth: 'patient', voiceOnly: true }],
+  ['POST', '/voice/memory', 'saveVoiceMemory', 'VoiceAcknowledgement', { auth: 'patient', voiceOnly: true, input: 'VoiceCheckpoint' }],
   ['GET', '/directory/departments', 'listDepartments', 'Department', { array: true }],
+  ['GET', '/directory/locations', 'listLocations', 'Location', { array: true }],
+  ['GET', '/directory/emergency', 'getEmergencyDirectory', 'EmergencyDirectory', {}],
   ['GET', '/directory/doctors', 'listDoctors', 'Doctor', { array: true, query: 'departmentId' }],
   ['GET', '/slots', 'listSlots', 'Slot', { array: true, query: 'doctorId' }],
   ['GET', '/appointments', 'listAppointments', 'AppointmentSummary', { auth: 'patient', array: true }],
@@ -79,20 +121,23 @@ export const operations = [
   ['POST', '/diagnostic-orders/{orderId}/cancel', 'cancelDiagnostic', 'DiagnosticOrder', { auth: 'patient', input: 'DiagnosticCancellation', key: true, postgresOnly: true }],
   ['POST', '/diagnostic-orders/{orderId}/review/reschedule', 'rescheduleDiagnosticReview', 'DiagnosticOrder', { auth: 'patient', input: 'ReviewReschedule', key: true, postgresOnly: true }],
   ['POST', '/escalations', 'createEscalation', 'Escalation', { input: 'EscalationInput', auth: 'service', success: 201 }],
+  ['POST', '/escalations/browser-call-ended', 'endBrowserHandoff', 'VoiceAcknowledgement', { input: 'VoiceCall', auth: 'service' }],
+  ['GET', '/escalations/{caseId}/voice-status', 'getVoiceEscalation', 'Escalation', { auth: 'service' }],
   ['GET', '/escalations', 'listEscalations', 'Escalation', { auth: 'staff', array: true }],
   ['GET', '/escalations/{caseId}/callback-contact', 'getCallbackContact', 'NotificationRecipient', { auth: 'triage', postgresOnly: true }],
   ['POST', '/escalations/{caseId}/assign', 'assignEscalation', 'Escalation', { input: 'Assignment', auth: 'supervisor' }],
   ['PATCH', '/escalations/{caseId}', 'updateEscalationStatus', 'Escalation', { input: 'EscalationTransition', auth: 'triage' }],
   ['GET', '/notifications/events', 'listNotificationEvents', 'NotificationEvent', { auth: 'service', array: true }],
+  ['GET', '/notifications/events/pending', 'listPendingNotificationEvents', 'NotificationEvent', { auth: 'service', postgresOnly: true, array: true, query: 'kind' }],
   ['GET', '/notifications/consent/{patientId}', 'getNotificationConsent', 'Consent', { auth: 'service' }],
   ['GET', '/notifications/recipient/{patientId}', 'getNotificationRecipient', 'NotificationRecipient', { auth: 'service' }],
   ['PATCH', '/notifications/consent/{patientId}', 'updateNotificationConsent', 'Consent', { auth: 'patient', input: 'Consent' }],
   ['GET', '/notifications/preferences', 'getMessagingConsent', 'MessagingConsent', { auth: 'patient', postgresOnly: true }],
   ['PATCH', '/notifications/preferences', 'updateMessagingConsent', 'MessagingConsent', { auth: 'patient', input: 'MessagingConsent', postgresOnly: true }],
   ['GET', '/notifications/appointment-events/{eventId}/route', 'getAppointmentNotificationRoute', 'AppointmentNotificationRoute', { auth: 'service' }],
-  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service', query: 'dispatch' }],
+  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service' }],
   ['GET', '/notifications/report-delays/{eventId}/route', 'getReportDelayRoute', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
-  ['POST', '/notifications/report-delays/{eventId}/claim', 'claimReportDelay', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
+  ['POST', '/notifications/report-delays/{eventId}/claim', 'claimReportDelay', 'ReportDelayRoute', { auth: 'service', postgresOnly: true, query: 'dispatch' }],
   ['POST', '/notifications/report-delays/{eventId}/callback', 'createReportDelayCallback', 'CallbackCase', { auth: 'service', postgresOnly: true }],
   ['POST', '/notifications/deliveries', 'recordNotificationDelivery', 'DeliveryReceipt', { auth: 'service', input: 'DeliveryReceiptInput' }],
   ['POST', '/notifications/whatsapp/status', 'recordMetaWhatsAppStatus', 'WebhookAccepted', { auth: 'service', input: 'MetaDeliveryStatus' }],
@@ -105,6 +150,7 @@ export function makeOpenApi() {
     const parameters = [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) =>
       ({ name, in: 'path', required: true, schema: name === 'patientId' ? id : string }));
     if (options.query) parameters.push({ name: options.query, in: 'query', schema: string });
+    if (options.voiceOnly) parameters.push({ name: 'X-Swagat-Voice-Call', in: 'header', required: true, schema: string });
     if (options.key) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true, schema: { ...string, maxLength: 200 } });
     const responses = { [options.success ?? 200]: {
       description: 'Success', content: json(options.array ? list(output) : ref(output)),

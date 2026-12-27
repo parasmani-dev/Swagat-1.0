@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { slotEligibility, publicSlot } from '../hospital/slot-eligibility.mjs';
 import { hashToken } from './postgres-access.mjs';
-import { diagnosticOrders, diagnosticSlots, scenarios, hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
 import { saveMetaDelivery } from './meta-whatsapp-delivery.mjs';
-import { emitAppointmentEvent, transaction } from '../hospital/synthetic-adapter.mjs';
+import {transaction} from '../hospital/synthetic-adapter.mjs';
+import { diagnosticOrders, diagnosticSlots, scenarios, hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
+import { emitAppointmentEvent,patientAllocationConflict } from '../hospital/synthetic-adapter.mjs';
 import { reconcileReviewApproval } from '../hospital/report-delay-notifications.mjs';
 
 const appointmentFields = 'appointment_id AS "appointmentId", patient_id AS "patientId", slot_id AS "slotId", status';
@@ -16,7 +17,12 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query('SELECT pg_advisory_xact_lock(821001)');
     await setup.query(migration);
     await setup.query(await readFile(new URL('./002-access.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./011-voice-pin.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./012-voice-memory.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./013-browser-handoff.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./014-pin-enrollment.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./010-schedule-allocations.sql', import.meta.url), 'utf8'));
     for (const member of staff) {
       // Retain historical case references when retiring legacy fixture identities.
       await setup.query(`UPDATE swagat_staff SET enabled = false, token_hash = $3
@@ -31,6 +37,8 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./005-cancellation.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./006-appointment-notifications.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./008-meta-whatsapp-delivery.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./009-pending-notifications.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./015-patient-pin.sql', import.meta.url), 'utf8'));
     await setup.query('INSERT INTO swagat_slots (slot_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING', [[...slots, ...diagnosticSlots].map(slot => slot.slotId)]);
     for (const patient of patients) {
       await setup.query(`INSERT INTO swagat_patients (patient_id, name, mobile, date_of_birth, gender, whatsapp_opt_in)
@@ -61,7 +69,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       JOIN swagat_linked_bookings l ON l.order_id = o.order_id JOIN swagat_appointments a ON a.appointment_id = l.review_appointment_id
       WHERE a.status <> 'CANCELLED' AND (r.payload->>'status' = 'DELAYED' OR (r.payload->>'status' = 'READY' AND r.payload->>'actualReadyAt' IS NOT NULL))`);
     for (const row of existingOrders) {
-      const slot = diagnosticSlots.find(item => item.slotId === row.slot_id);
+      const slot = [...diagnosticSlots, ...slots].find(item => item.slotId === row.slot_id);
       const readyAt = row.report.actualReadyAt ?? row.report.expectedReadyAt;
       if (slot && Date.parse(readyAt) > Date.parse(slot.startsAt)) {
         await setup.query('SELECT order_id FROM swagat_diagnostic_orders WHERE order_id = $1 FOR UPDATE', [row.order.externalId]);
@@ -69,7 +77,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
         const order = await adapter.getOrder(row.order.externalId, setup);
         const report = await adapter.getReportStatus(row.order.externalId, setup);
         const { rows: [review] } = await setup.query(`SELECT a.appointment_id AS "appointmentId", a.slot_id AS "slotId", a.status FROM swagat_linked_bookings l JOIN swagat_appointments a ON a.appointment_id = l.review_appointment_id WHERE l.order_id = $1`, [order.externalId]);
-        const currentSlot = diagnosticSlots.find(item => item.slotId === review.slotId);
+        const currentSlot = [...diagnosticSlots, ...slots].find(item => item.slotId === review.slotId);
         if (review.status !== 'CANCELLED' && currentSlot && Date.parse(report.actualReadyAt ?? report.expectedReadyAt) > Date.parse(currentSlot.startsAt)) await reconcileReviewApproval(setup, order, report, { review }, currentSlot.startsAt);
       }
     }
@@ -113,16 +121,20 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
         if (rowCount) reject(409, 'LINKED_APPOINTMENT', 'Use the diagnostic review rescheduling workflow.');
       }
       const slot = slots.find(item => item.slotId === body.slotId);
+      if (slot?.departmentId === 'emergency-doctors') reject(409, 'SLOT_UNAVAILABLE', 'Emergency duty shifts cannot be booked.');
       if (slotEligibility(slot, clock()) !== 'available') reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
       const result = {
         appointmentId: existing?.appointmentId ?? null, patientId: actor.id,
         slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
       };
       if (reschedule) {
+        const {rows:[target]}=await db.query('SELECT allocation_status FROM swagat_slots WHERE slot_id=$1 FOR UPDATE',[body.slotId]);
+        if(target?.allocation_status!=='available')reject(409,'SLOT_UNAVAILABLE','This slot is allocated or blocked. Choose another.');
+        if(await patientAllocationConflict(db,actor.id,[slot],[...slots,...diagnosticSlots]))reject(409,'PATIENT_OVERLAP','The patient has an overlapping external allocation.');
         await db.query('UPDATE swagat_appointments SET slot_id = $1 WHERE appointment_id = $2', [body.slotId, result.appointmentId]);
       } else {
         const outcome = await adapter.createBooking({ idempotencyKey: scope, patientExternalId: actor.id, items: [{
-          slotExternalId: slot.slotId, serviceExternalId: 'consultation', resourceExternalIds: [slot.doctorId],
+          slotExternalId: slot.slotId, serviceExternalId: slot.serviceId??'consultation', resourceExternalIds: [slot.doctorId],
           startsAt: slot.startsAt, endsAt: slot.endsAt,
         }] }, db);
         if (outcome.state !== 'confirmed') reject(409, outcome.failureCode ?? 'BOOKING_CONFLICT', outcome.failureMessage ?? 'Booking unavailable.');
@@ -145,9 +157,9 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
   }
 
   return {
-    async registerPatient({ body }) {
+    async registerPatient({ body, db = pool }) {
       try {
-        const { rows } = await pool.query(`INSERT INTO swagat_patients (name, mobile, date_of_birth, gender)
+        const { rows } = await db.query(`INSERT INTO swagat_patients (name, mobile, date_of_birth, gender)
           VALUES ($1, $2, $3, $4) RETURNING patient_id AS "patientId", name`,
         [body.name, body.mobile, body.dateOfBirth, body.gender]);
         return rows[0];
@@ -162,8 +174,9 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       return rows[0];
     },
     async listSlots({ url }) {
+      const {rows:reserved}=await pool.query("SELECT slot_id FROM swagat_slots WHERE allocation_status<>'available'");
       const { rows } = await pool.query("SELECT slot_id FROM swagat_appointments WHERE status <> 'CANCELLED'");
-      const occupied = new Set(rows.map(row => row.slot_id));
+      const occupied = new Set([...rows,...reserved].map(row => row.slot_id));
       return slots.filter(slot => slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId) &&
         (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot);
     },
@@ -214,7 +227,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     rescheduleAppointment: saveAppointment,
     getAppointment: ({ params, actor }) => ownAppointment(pool, params.appointmentId, actor),
     async listNotificationEvents() {
-      const { rows } = await pool.query('SELECT payload FROM swagat_events ORDER BY sequence');
+      const { rows } = await pool.query("SELECT payload FROM swagat_events WHERE payload->>'type' IN ('appointment.confirmed','appointment.rescheduled','appointment.cancelled','report.delayed') ORDER BY sequence");
       return rows.map(row => row.payload);
     },
     async getNotificationRecipient({ params }) {
@@ -230,11 +243,9 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     },
     async recordNotificationDelivery({ body }) {
       try {
-        if (body.messageId) {
-          return await transaction(pool, db => saveMetaDelivery(db, body));
-        }
+        if(body.messageId)return await transaction(pool,db=>saveMetaDelivery(db,body));
         const { rows } = await pool.query(`INSERT INTO swagat_receipts (event_id, status) VALUES ($1, $2)
-          ON CONFLICT (event_id) DO UPDATE SET status = CASE WHEN swagat_receipts.status IN ('DELIVERED', 'READ')
+          ON CONFLICT (event_id) DO UPDATE SET status = CASE WHEN swagat_receipts.status IN ('DELIVERED','READ')
           THEN swagat_receipts.status ELSE EXCLUDED.status END RETURNING event_id AS "eventId", status`, [body.eventId, body.status]);
         return rows[0];
       } catch (error) {

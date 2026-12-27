@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#14365d"><link rel="manifest" href="/manifest.json"><link rel="stylesheet" href="/styles.css"><title>Swagat patient portal</title><link rel="stylesheet" href="/design-system.css"><script type="module" src="/workspace-shell.js"></script></head>
+  <body><main class="shell">
+    <header class="brand"><span class="mark">S</span><div><strong>Swagat</strong><small>Patient access</small></div></header>
+    <section class="hero"><h1>My appointments</h1></section>
+    <section id="appointments" hidden aria-label="My appointments">
+      <button id="refresh-appointments">Refresh appointments</button>
+      <h2>Upcoming appointments</h2>
+      <details class="card"><summary>Book a consultation</summary><form id="book-consultation"><label>Department<select id="booking-department" required></select></label><label>Doctor<select id="booking-doctor" required></select></label><button type="button" id="find-slots">Find available times</button><div id="booking-slots" aria-live="polite"></div></form></details>
+      <div id="appointment-list" aria-live="polite"></div>
+      <details id="history" hidden>
+        <summary>Past and cancelled appointments</summary>
+        <div id="history-list"></div>
+      </details>
+    </section>
+    <section class="notice" aria-live="polite" id="status">Sign in with your numeric patient ID to access private services.</section>
+    <article class="card" id="auth-card">
+      <form id="sign-in">
+        <label>Patient ID<input id="patient-id" required inputmode="numeric" pattern="[0-9]+" placeholder="200003"></label>
+        <label id="verification" hidden>Verification code<input id="verification-code" inputmode="numeric" pattern="[0-9]{6}"></label>
+        <button id="submit">Send verification</button>
+      </form>
+    </article>
+    <button id="sign-out" hidden>Sign out</button>
+    <footer><a href="/reception">Reception workspace</a> · <a href="/nurse">Nurse workspace</a></footer>
+  </main><link rel="stylesheet" href="/calling.css"><script type="module" src="/pin.js"></script><script type="module" src="/patient-booking.js"></script><script type="module" src="/calling-entry.js"></script></body>
+</html>

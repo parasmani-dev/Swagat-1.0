@@ -1,0 +1,13 @@
+# Frontend-only Blueprint. No database, messaging worker, or provider keys.
+services:
+  - type: web
+    name: swagat-frontend
+    runtime: node
+    buildCommand: npm ci --omit=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SWAGAT_RECEPTION_PHONE
+        value: 080 4027 0332

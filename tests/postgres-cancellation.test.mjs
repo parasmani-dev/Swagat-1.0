@@ -349,7 +349,8 @@ test('appointment cancellation supersedes older notifications and persistent cla
   const runners = serviceApis.map(serviceApi => createNotificationRunner({ serviceApi, sender }));
   const outcomes = (await Promise.all(runners.map(run => run()))).flat();
   assert.equal(outcomes.filter(result => result.status === 'DELIVERED').length, 1);
-  assert.equal(outcomes.filter(result => result.reason === 'STALE').length, 4);
+  // Pending queries exclude superseded events before dispatch rather than returning skips.
+  assert.equal(outcomes.filter(result => result.reason === 'STALE').length, 0);
   assert.equal(captured.length, 1);
   assert.equal(captured[0].template, 'swagat_appointment_cancelled');
   assert.equal(captured[0].recipient, '+12025550101');
@@ -357,11 +358,13 @@ test('appointment cancellation supersedes older notifications and persistent cla
   const freshSender = createMockWhatsAppSender();
   const replay = createNotificationRunner({ serviceApi: createNotificationApi({ baseUrl: restarted.baseUrl }), sender: freshSender });
   const replayed = await replay();
-  assert.equal(replayed.find(result => result.eventId === captured[0].idempotencyKey).reason, 'ALREADY_HANDLED');
+  assert.equal(replayed.length, 0);
+  assert.equal((await serviceApis[0].appointmentNotificationRoute(captured[0].idempotencyKey)).reason, 'ALREADY_HANDLED');
   assert.equal(freshSender.sent.size, 0);
   const another = await api('/appointments', booking('slot-1'), other, 'opt-out');
   const otherEvent = (await events(api)).find(event => event.appointmentId === another.data.appointmentId);
-  assert.equal((await replay()).find(result => result.eventId === otherEvent.eventId).reason, 'NO_WHATSAPP_OPT_IN');
+  assert.equal((await replay()).some(result => result.eventId === otherEvent.eventId), false);
+  assert.equal((await serviceApis[0].appointmentNotificationRoute(otherEvent.eventId)).reason, 'NO_WHATSAPP_OPT_IN');
   assert.equal(freshSender.sent.size, 0);
   await api('/notifications/preferences', { whatsappOptIn: true, smsOptIn: false }, other, undefined, 'PATCH');
   assert.equal((await replay()).find(result => result.eventId === otherEvent.eventId).status, 'DELIVERED');
@@ -375,7 +378,8 @@ test('appointment cancellation supersedes older notifications and persistent cla
   const failing = createNotificationRunner({ serviceApi: serviceApis[0], sender: { async sendTemplate() { throw new Error('Provider unavailable'); } } });
   const failed = (await failing()).find(result => result.eventId === cancellation.eventId);
   assert.equal(failed.status, 'FAILED');
-  assert.equal((await replay()).find(result => result.eventId === cancellation.eventId).reason, 'IN_PROGRESS');
+  assert.equal((await replay()).some(result => result.eventId === cancellation.eventId), false);
+  assert.equal((await serviceApis[0].claimAppointmentNotification(cancellation.eventId)).reason, 'IN_PROGRESS');
 });
 
 test('expired slots cannot be offered or reserved and existing appointments remain queryable', { skip: !connectionString }, async t => {

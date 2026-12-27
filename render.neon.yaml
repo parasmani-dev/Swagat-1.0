@@ -1,0 +1,22 @@
+# Neon supplies PostgreSQL; this service starts the account-backed application.
+services:
+  - type: web
+    name: swagat-hospital
+    runtime: node
+    buildCommand: npm ci --omit=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: SUPERVISOR_SETUP_CODE
+        generateValue: true
+      - key: SWAGAT_RECEPTION_PHONE
+        value: 080 4027 0332
+      # Optional synthetic-data rehearsal clock; remove for real-time scheduling.
+      - key: SWAGAT_DEMO_CLOCK
+        value: 2026-12-27T00:00:00Z

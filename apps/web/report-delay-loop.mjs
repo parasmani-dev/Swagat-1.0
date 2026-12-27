@@ -9,7 +9,12 @@ import { createMockWhatsAppSender } from './whatsapp-notifications.mjs';
 export async function runReportDelayLoop({ serviceApi, sender, smsSender, intervalMs = 2000, appointments = false, signal, onResults = () => {}, onError = () => {} }) {
   if (!Number.isFinite(intervalMs) || intervalMs < 100) throw new RangeError('Invalid notification poll interval');
   const run = createNotificationRunner({
-    serviceApi: { ...serviceApi, events: async () => (await serviceApi.events()).filter(event => appointments ? event.type.startsWith('appointment.') : event.type === 'report.delayed') },
+    serviceApi: {
+      ...serviceApi,
+      events: () => serviceApi.pendingEvents
+        ? serviceApi.pendingEvents(appointments ? 'appointments' : 'reports')
+        : serviceApi.events().then(events => events.filter(event => appointments ? event.type.startsWith('appointment.') : event.type === 'report.delayed')),
+    },
     sender, smsSender,
   });
   while (!signal?.aborted) {
@@ -33,6 +38,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   }
   const serviceApi = createNotificationApi({ baseUrl: process.env.SWAGAT_API_URL, serviceToken: process.env.SWAGAT_SERVICE_TOKEN || 'mock-service' });
+  if (mode === 'mock') {
+    // The legacy local mock API has no PostgreSQL pending-events route.
+    delete serviceApi.pendingEvents;
+  }
   const sender = mode === 'mock' ? createMockWhatsAppSender() : createMetaWhatsAppSender({ accessToken: process.env.META_WHATSAPP_ACCESS_TOKEN, phoneNumberId: process.env.META_WHATSAPP_PHONE_NUMBER_ID, apiVersion: process.env.META_WHATSAPP_API_VERSION });
   let smsSender;
   if (mode === 'mock') {

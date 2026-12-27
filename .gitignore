@@ -8,3 +8,12 @@ coverage/
 *.log
 *.sqlite*
 .npm-cache/
+.local/
+/tmp/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.uv-cache/
+*.dump
+*.backup
