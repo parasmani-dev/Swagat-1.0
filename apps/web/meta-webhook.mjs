@@ -30,11 +30,16 @@ export function createMetaWebhookHandler({ verifyToken, appSecret, onEvent = asy
     if (request.method !== 'POST') { response.writeHead(405).end(); return; }
     const chunks = [];
     let size = 0;
-    for await (const chunk of request) {
+    // Keep the socket open long enough to send 413, then close it without draining the upload.
+    const body = request.iterator?.({ destroyOnReturn: false }) ?? request;
+    for await (const chunk of body) {
       size += chunk.length;
-      if (size <= 1024 * 1024) chunks.push(chunk);
+      if (size > 1024 * 1024) {
+        response.writeHead(413, { Connection: 'close' }).end();
+        return;
+      }
+      chunks.push(chunk);
     }
-    if (size > 1024 * 1024) { response.writeHead(413).end(); return; }
     const rawBody = Buffer.concat(chunks, size);
     if (!verifyMetaWebhookSignature(rawBody, request.headers['x-hub-signature-256'], appSecret)) {
       response.writeHead(401).end('Invalid signature'); return;
