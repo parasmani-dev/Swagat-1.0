@@ -25,7 +25,9 @@ function validateSchema(spec, schema, value, path = '$') {
   if (Object.hasOwn(schema, 'const')) assert.deepEqual(value, schema.const, path);
   if (schema.enum) assert.ok(schema.enum.includes(value), `${path}: enum mismatch`);
   const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-  if (schema.type) assert.ok([schema.type].flat().includes(kind), `${path}: expected ${schema.type}, got ${kind}`);
+  const types = [schema.type].flat();
+  if (schema.type) assert.ok(types.includes(kind) || (types.includes('integer') && Number.isInteger(value)),
+    `${path}: expected ${schema.type}, got ${kind}`);
   if (kind === 'object') {
     for (const key of schema.required ?? []) assert.ok(Object.hasOwn(value, key), `${path}.${key} missing`);
     for (const [key, item] of Object.entries(value)) {
@@ -111,12 +113,12 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     const challenge = await invoke('startVerification', { body: { patientId } });
     return (await invoke('verifyPatient', { body: { challengeId: challenge.challengeId, code: '123456' } })).accessToken;
   }
-  const one = await verify('100001');
   const two = await verify('100002');
   const grant = await invoke('verifyPinEnrollmentIdentity', {token: reception, body: {
     patientId: '100001', dateOfBirth: '1990-01-01', identityCheck: 'IN_PERSON_PHOTO_ID',
   }});
   await invoke('setVoicePin', {token: reception, body: {patientId: '100001', pin: '817426', ...grant}});
+  const one = await verify('100001');
   const voice = await invoke('openVoiceCall', {token: service});
   const verified = await invoke('verifyVoicePin', {token: service, body: {...voice, patientId: '100001', pin: '817426'}});
   const scoped = {token: verified.accessToken, voiceCall: voice.callId};

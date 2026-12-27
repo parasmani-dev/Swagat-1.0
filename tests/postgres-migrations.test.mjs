@@ -21,12 +21,14 @@ async function assertCurrentSchema(db) {
   assert.match(approvalIndex.indexdef, /CREATE UNIQUE INDEX/);
   assert.match(approvalIndex.indexdef, /AWAITING_PATIENT/);
   const { rows } = await db.query("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()");
-  for (const table of ['swagat_patients','swagat_sessions','swagat_appointments','swagat_diagnostic_orders','swagat_review_approvals','swagat_report_delay_notifications','swagat_appointment_cancellations','swagat_appointment_notification_claims']) {
+  const {rows: [legacy]} = await db.query("SELECT to_regclass('swagat_patient_pins') AS name");
+  assert.equal(legacy.name, null);
+  for (const table of ['swagat_pin_enrollment_grants','swagat_voice_pins','swagat_voice_calls','swagat_patients','swagat_sessions','swagat_appointments','swagat_diagnostic_orders','swagat_review_approvals','swagat_report_delay_notifications','swagat_appointment_cancellations','swagat_appointment_notification_claims']) {
     assert.ok(rows.some(row => row.tablename === table), 'Missing table ' + table);
   }
 }
 
-test('migrations 001–006 initialize a completely empty PostgreSQL database and safely rerun', { skip: !enabled }, async t => {
+test('migrations through 015 initialize a completely empty PostgreSQL database and safely rerun', { skip: !enabled }, async t => {
   const { db, start, name } = await postgresEnvironment(t, { database: true });
   const { rows: [before] } = await db.query("SELECT current_database() AS name, count(*)::int AS tables FROM pg_tables WHERE schemaname = current_schema()");
   assert.equal(before.name, name);
@@ -42,7 +44,7 @@ test('migrations 001–006 initialize a completely empty PostgreSQL database and
   assert.deepEqual((await restarted.request('/slots?doctorId=DR001')).data.filter(slot => slot.startsAt.startsWith('2030-01-15')).map(slot => slot.slotId), ['slot-2']);
   assert.equal((await restarted.request('/notifications/events', { token: 'mock-service' })).data.length, 1);
   await assertCurrentSchema(db);
-  t.diagnostic('Fresh database: empty before startup; all six migrations applied; appointment and notification retained on rerun.');
+  t.diagnostic('Fresh database: empty before startup; migrations through 015 applied; appointment and notification retained on rerun.');
 });
 
 test('upgrading populated pre-delay/pre-cancellation PostgreSQL database preserves appointments and backfills once', { skip: !enabled }, async t => {

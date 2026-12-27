@@ -38,7 +38,17 @@ npm run dev:phone
 
 Twilio reads a fixed greeting for this first test. It hangs up after speaking. The API and web app can stay closed.
 
+### Synthetic Exotel PIN booking
+
+Run `uv run --script tests/exotel_smoke.py` with `TEST_DATABASE_URL` pointing to a disposable PostgreSQL database. The synthetic Care test uses an isolated schema, scripted speech and model responses, and private keypad input. Use fictional data only. The CLI and PowerShell launcher block live PIN booking.
+
+Reception verifies identity through the audited endpoints described in [Care setup](docs/swagat-care-setup.md). The portal and voice channels share the migration 011 verifier. Migration 015 stores only temporary enrollment grants for new registrations. The agent opens a call, verifies the ID and PIN, and sends the scoped token and call ID with patient requests. The caller must confirm the readback before the scheduling API writes a reservation. Disconnect closes the call. Reset revokes existing sessions across channels.
+
+Real DTMF privacy, live STT/TTS, provider timeouts and telephone transfer remain pending. Staff acceptance records a case decision. A connected phone call requires separate provider evidence.
+
 ### Run the Exotel handset demo
+
+The optional non-PIN booking launcher requires the Care mock API with `SWAGAT_DEMO_CALLERS=1` and explicit mappings from test telephone numbers to fictional Care patients. The launcher prompts for these mappings.
 
 **Local demo only.** Exotel help requests create synthetic cases in the mock API using `mock-service`. The supervisor and triage pages use `mock-supervisor` and `mock-triage` on the server. Use test callers and synthetic data. Before any non-local deployment, connect both desks to Swagat’s existing staff authentication and role authorization flow. Expose only the phone-agent port through the tunnel.
 

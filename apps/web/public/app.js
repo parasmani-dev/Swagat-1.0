@@ -1,3 +1,4 @@
+fetch('/patient-mode').then(response => response.json()).then(mode => { if (mode.patientPin) location.replace('/pin'); }).catch(() => {});
 const apiOrigin=window.SWAGAT_API_ORIGIN||'/v1';
 const $=id=>document.getElementById(id),status=$('status'),key='swagat1.patient.accessToken';
 const escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');

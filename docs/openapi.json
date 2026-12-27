@@ -5838,24 +5838,6 @@
           }
         }
       },
-      "Department": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "departmentId",
-          "name"
-        ],
-        "properties": {
-          "departmentId": {
-            "type": "string",
-            "minLength": 1
-          },
-          "name": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
-      },
       "Location": {
         "type": "object",
         "additionalProperties": false,
@@ -5910,13 +5892,72 @@
           }
         }
       },
+      "DirectoryService": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "serviceId",
+          "name",
+          "kind",
+          "durationMinutes"
+        ],
+        "properties": {
+          "serviceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "durationMinutes": {
+            "type": "integer"
+          }
+        }
+      },
+      "Department": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "departmentId",
+          "name",
+          "location",
+          "services"
+        ],
+        "properties": {
+          "departmentId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "location": {
+            "type": "string",
+            "minLength": 1
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DirectoryService"
+            }
+          }
+        }
+      },
       "Doctor": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "doctorId",
           "departmentId",
-          "name"
+          "name",
+          "designation",
+          "serviceIds"
         ],
         "properties": {
           "doctorId": {
@@ -5930,6 +5971,17 @@
           "name": {
             "type": "string",
             "minLength": 1
+          },
+          "designation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "serviceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         }
       },
@@ -6207,6 +6259,12 @@
               "ROUTINE",
               "SENSITIVE",
               "EMERGENCY"
+            ]
+          },
+          "departmentId": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "callId": {
@@ -6653,6 +6711,10 @@
           },
           "confirmedByPatient": {
             "const": true
+          },
+          "existingAppointmentId": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },

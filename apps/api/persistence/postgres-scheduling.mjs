@@ -34,6 +34,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./004-report-delay.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./005-cancellation.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./006-appointment-notifications.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./015-patient-pin.sql', import.meta.url), 'utf8'));
     await setup.query('INSERT INTO swagat_slots (slot_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING', [[...slots, ...diagnosticSlots].map(slot => slot.slotId)]);
     for (const patient of patients) {
       await setup.query(`INSERT INTO swagat_patients (patient_id, name, mobile, date_of_birth, gender, whatsapp_opt_in)
@@ -64,7 +65,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       JOIN swagat_linked_bookings l ON l.order_id = o.order_id JOIN swagat_appointments a ON a.appointment_id = l.review_appointment_id
       WHERE a.status <> 'CANCELLED' AND (r.payload->>'status' = 'DELAYED' OR (r.payload->>'status' = 'READY' AND r.payload->>'actualReadyAt' IS NOT NULL))`);
     for (const row of existingOrders) {
-      const slot = diagnosticSlots.find(item => item.slotId === row.slot_id);
+      const slot = [...diagnosticSlots, ...slots].find(item => item.slotId === row.slot_id);
       const readyAt = row.report.actualReadyAt ?? row.report.expectedReadyAt;
       if (slot && Date.parse(readyAt) > Date.parse(slot.startsAt)) {
         await setup.query('SELECT order_id FROM swagat_diagnostic_orders WHERE order_id = $1 FOR UPDATE', [row.order.externalId]);
@@ -72,7 +73,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
         const order = await adapter.getOrder(row.order.externalId, setup);
         const report = await adapter.getReportStatus(row.order.externalId, setup);
         const { rows: [review] } = await setup.query(`SELECT a.appointment_id AS "appointmentId", a.slot_id AS "slotId", a.status FROM swagat_linked_bookings l JOIN swagat_appointments a ON a.appointment_id = l.review_appointment_id WHERE l.order_id = $1`, [order.externalId]);
-        const currentSlot = diagnosticSlots.find(item => item.slotId === review.slotId);
+        const currentSlot = [...diagnosticSlots, ...slots].find(item => item.slotId === review.slotId);
         if (review.status !== 'CANCELLED' && currentSlot && Date.parse(report.actualReadyAt ?? report.expectedReadyAt) > Date.parse(currentSlot.startsAt)) await reconcileReviewApproval(setup, order, report, { review }, currentSlot.startsAt);
       }
     }
@@ -152,9 +153,9 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
   }
 
   return {
-    async registerPatient({ body }) {
+    async registerPatient({ body, db = pool }) {
       try {
-        const { rows } = await pool.query(`INSERT INTO swagat_patients (name, mobile, date_of_birth, gender)
+        const { rows } = await db.query(`INSERT INTO swagat_patients (name, mobile, date_of_birth, gender)
           VALUES ($1, $2, $3, $4) RETURNING patient_id AS "patientId", name`,
         [body.name, body.mobile, body.dateOfBirth, body.gender]);
         return rows[0];

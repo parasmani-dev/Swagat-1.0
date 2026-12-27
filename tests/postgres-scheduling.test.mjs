@@ -3,8 +3,109 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { createPostgresApi } from '../apps/api/server.mjs';
+import { postgresEnvironment } from './support/postgres-environment.mjs';
+import { createWebServer } from '../apps/web/server.mjs';
 
 const connectionString = process.env.TEST_DATABASE_URL;
+
+test('patient registration, PIN and booking survive a PostgreSQL API restart', { skip: !connectionString }, async t => {
+  const { db } = await postgresEnvironment(t);
+  const listen = async server => {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return 'http://127.0.0.1:' + server.address().port;
+  };
+  const close = server => new Promise(resolve => server.close(resolve));
+  let api = await createPostgresApi({ pool: db, patientPin: true });
+  const origin = await listen(api);
+  const web = createWebServer({ patientBaseUrl: origin + '/v1', supervisorApi: () => [] });
+  const portal = await listen(web);
+  t.after(async () => {
+    await close(web);
+    if (api.listening) await close(api);
+  });
+  const post = async (url, body, headers = {}) => {
+    const response = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    assert.ok(response.ok, String(response.status));
+    return response.json();
+  };
+  const details = { name: 'Demo Patient', mobile: '+919000000001', dateOfBirth: '1990-01-01', gender: 'female' };
+  const registration = origin + '/internal/phone/register';
+   const service = { authorization: 'Bearer mock-service' };
+   const register = (body, headers = {}) => fetch(registration, {
+     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+   });
+   assert.equal((await register(details)).status, 401);
+   const attempts = await Promise.all([register(details, service), register(details, service)]);
+   assert.deepEqual(attempts.map(result => result.status).sort(), [201, 409]);
+   const { patientId } = await attempts.find(result => result.ok).json();
+   assert.equal((await register({ ...details, dateOfBirth: '1995-03-15' }, service)).status, 409);
+  const recovered = await post(portal + '/staff/recover-id', { mobile: details.mobile, dateOfBirth: details.dateOfBirth });
+  assert.deepEqual(recovered, { patientId });
+  const pin = '864207';
+  const phone = await post(origin + '/internal/phone/enroll', { patientId, pin, mobile: details.mobile },
+    { authorization: 'Bearer mock-service' });
+  const booking = await post(origin + '/v1/appointments', { slotId: 'slot-1', confirmedByPatient: true },
+    { authorization: 'Bearer ' + phone.accessToken, 'idempotency-key': randomUUID() });
+  await close(api);
+  api = await createPostgresApi({ pool: db, patientPin: true });
+  api.listen(Number(new URL(origin).port), '127.0.0.1');
+  await once(api, 'listening');
+  const { rows: [saved] } = await db.query(`SELECT name, mobile, date_of_birth::text AS "dateOfBirth", gender
+    FROM swagat_patients WHERE patient_id = $1`, [patientId]);
+  assert.deepEqual(saved, details);
+  const session = await post(portal + '/patient-api/verification/pin', { patientId, pin });
+  const rows = await fetch(portal + '/patient-api/appointments', {
+    headers: { authorization: 'Bearer ' + session.accessToken },
+  }).then(response => response.json());
+  assert.deepEqual(rows.map(row => row.appointmentId), [booking.appointmentId]);
+  assert.equal(rows[0].status, 'CONFIRMED');
+});
+
+test('a scan uses the latest suitable slot and preserves the existing consultation', { skip: !connectionString }, async t => {
+  const { start } = await postgresEnvironment(t);
+  const { request } = await start();
+  async function signIn(patientId) {
+    const { data } = await request('/verification/challenges', { method: 'POST', body: { patientId } });
+    const session = await request('/verification/confirm', { method: 'POST', body: { challengeId: data.challengeId, code: '123456' } });
+    return session.data.accessToken;
+  }
+  const token = await signIn('100001');
+  const other = await signIn('100002');
+  const path = '/diagnostic-orders/order-scan-1';
+  const book = (url, body, key, actor = token) => request(url, { method: 'POST', token: actor, body, key });
+  const consultation = (await book('/appointments', { slotId: 'slot-DR009-3', confirmedByPatient: true }, 'doctor')).data;
+  const options = path + '/visit-options?appointmentId=' + consultation.appointmentId;
+  const early = (await book('/appointments', { slotId: 'slot-1', confirmedByPatient: true }, 'early')).data;
+  assert.deepEqual((await request(path + '/visit-options?appointmentId=' + early.appointmentId, { token })).data, []);
+  assert.deepEqual((await request(options, { token })).data.map(item => item.scan.slotId), ['scan-1']);
+  await book('/appointments/' + early.appointmentId + '/cancel', { confirmedByPatient: true }, 'release');
+  assert.equal((await request(options.replace('order-scan-1', 'order-scan-2'), { token: other })).status, 404);
+  const { data: choices } = await request(options, { token });
+  assert.deepEqual(choices.map(item => item.scan.slotId), ['scan-2', 'scan-1']);
+  const choice = choices[0];
+  const body = { scanSlotId: choice.scan.slotId, reviewSlotId: choice.review.slotId,
+    existingAppointmentId: consultation.appointmentId, expectedReadyAt: choice.expectedReadyAt, confirmedByPatient: true };
+  assert.equal((await book('/diagnostic-orders/order-scan-2/book', body, 'wrong-owner', other)).status, 404);
+  assert.equal((await book(path + '/book', { ...body, expectedReadyAt: '2030-01-15T11:55:00+05:30' }, 'too-late')).status, 409);
+  assert.equal((await book(path + '/book', { ...body, reviewSlotId: 'slot-DR009-4' }, 'stale')).status, 409);
+  const result = await book(path + '/book', body, 'link');
+  assert.equal(result.status, 201);
+  assert.deepEqual(result.data.review, consultation);
+  assert.deepEqual(await book(path + '/book', body, 'link'), result);
+  const { data: rows } = await request('/appointments', { token });
+  assert.equal(rows.filter(row => row.status === 'CONFIRMED').length, 2);
+  assert.equal(rows.find(row => row.kind === 'REVIEW').slot.startsAt, '2030-01-15T12:00:00+05:30');
+  assert.equal(rows.find(row => row.kind === 'SCAN').slot.startsAt, '2030-01-15T09:00:00+05:30');
+  const delayed = await book(path + '/report', { status: 'DELAYED', expectedReadyAt: '2030-01-15T12:30:00+05:30' }, undefined, 'mock-service');
+  assert.equal(delayed.data.reviewNeedsReschedule, true);
+  assert.deepEqual(delayed.data.review, consultation);
+  const replacement = (await request(path + '/visit-options', { token })).data[0];
+  assert.equal(replacement.review.doctorId, 'DR009');
+  assert.ok(Date.parse(replacement.review.startsAt) >= Date.parse('2030-01-15T12:40:00+05:30'));
+});
 
 test('PostgreSQL booking is exclusive across servers and durable on retry', { skip: !connectionString }, async t => {
   const { Pool } = await import('pg');
@@ -156,6 +257,10 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     assert.equal((await apis[1](path, undefined, other)).status, 404);
     assert.equal((await apis[0]('/diagnostic-orders', undefined, patient)).data.length, 1);
     assert.equal((await apis[0](path + '/slots', undefined, patient)).data.length, 5);
+    assert.equal((await apis[1](path + '/visit-options', undefined, other)).status, 404);
+    const options = await apis[0](path + '/visit-options', undefined, patient);
+    assert.equal(options.data[0].scan.slotId, 'scan-2');
+    assert.equal(options.data[0].review.slotId, 'review-1');
     const request = { scanSlotId: 'scan-1', reviewSlotId: 'review-1', expectedReadyAt: '2030-01-15T11:00:00+05:30', confirmedByPatient: true };
     assert.equal((await apis[0](path + '/book', { ...request, confirmedByPatient: false }, patient, 'no-consent')).status, 400);
     assert.equal((await apis[0](path + '/book', { ...request, expectedReadyAt: '2030-01-15T13:00:00+05:30' }, patient, 'too-early')).status, 409);
@@ -174,6 +279,10 @@ test('PostgreSQL booking is exclusive across servers and durable on retry', { sk
     const delayed = await apis[1](path + '/report', { status: 'DELAYED', expectedReadyAt: '2030-01-15T14:00:00+05:30', delayReason: 'Synthetic delay' }, 'mock-service');
     assert.equal(delayed.status, 200);
     assert.equal(delayed.data.reviewNeedsReschedule, true);
+    const replacement = (await apis[0](path + '/visit-options', undefined, patient)).data[0];
+    assert.equal(replacement.review.slotId, 'review-2');
+    assert.equal(replacement.approvalId, delayed.data.reviewApproval.approvalId);
+    assert.equal(replacement.scan.slotId, confirmed.data.scan.slotId);
     assert.deepEqual(delayed.data.scan, confirmed.data.scan);
     assert.deepEqual(delayed.data.review, confirmed.data.review);
     assert.deepEqual((await apis[1](path + '/slots', undefined, patient)).data.map(slot => slot.slotId), ['review-2', 'review-3']);
