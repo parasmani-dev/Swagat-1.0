@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["fastapi", "pipecat-ai[websocket]==1.19.0", "uvicorn", "vosk==0.3.45"]
+# dependencies = ["httpx", "fastapi", "pipecat-ai[websocket]==1.19.0", "uvicorn", "vosk==0.3.45"]
 # ///
 
 """Play a fixed greeting on an inbound Exotel Voicebot call."""
@@ -10,6 +10,8 @@ import asyncio
 import json
 import logging
 import os
+import re
+import subprocess
 import wave
 from collections import deque
 from contextlib import suppress
@@ -32,6 +34,9 @@ from pipecat.transports.websocket.fastapi import (
 )
 from pipecat.workers.runner import WorkerRunner
 from vosk import KaldiRecognizer, Model, SetLogLevel
+from demo_booking import COMMANDS, DemoBooking, speak
+from realtime_directory import VoiceDirectory
+from patient_pin import PatientKeypad
 
 
 SAMPLE_RATE = 8000
@@ -44,6 +49,25 @@ HANDOFF_ROUTE_SECONDS = 20
 logger = logging.getLogger("uvicorn.error")
 
 
+def normalize_caller(value):
+    digits = re.sub(r"[\s()-]", "", value or "")
+    if re.fullmatch(r"\+1[0-9]{10}", digits):
+        return digits[1:]
+    match = re.fullmatch(r"(?:\+?91|0)?([0-9]{10})", digits)
+    return "91" + match[1] if match else None
+
+
+def caller_mapping(raw):
+    mapping = {}
+    for entry in raw.split(","):
+        number, patient_id = entry.split("=")
+        caller = normalize_caller(number)
+        if not caller or caller in mapping or not re.fullmatch(r"[0-9]+", patient_id):
+            raise ValueError("Invalid or duplicate demo caller")
+        mapping[caller] = patient_id
+    return mapping
+
+
 class InterruptOnSpeech(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -52,29 +76,47 @@ class InterruptOnSpeech(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-class DetectHelpRequest(FrameProcessor):
-    def __init__(self, model: Model, submit_case):
+class PhoneConversation(FrameProcessor):
+    def __init__(self, model: Model, submit_case, booking=None):
         super().__init__()
-        grammar = json.dumps([*HELP_PHRASES, "[unk]"])
+        self.booking = booking
+        commands = COMMANDS if booking else ()
+        grammar = json.dumps([*HELP_PHRASES, *commands, "[unk]"])
         self.recognizer = KaldiRecognizer(model, RECOGNITION_RATE, grammar)
         self.submit_case = submit_case
         self.detected = False
 
-    def recognized_help(self, audio: bytes) -> str | None:
+    def recognize(self, audio: bytes) -> str | None:
         if not self.recognizer.AcceptWaveform(audio):
             return None
         phrase = json.loads(self.recognizer.Result()).get("text", "")
-        phrase = phrase.removeprefix("[unk] ").removesuffix(" [unk]")
-        return phrase if phrase in HELP_PHRASES else None
+        help_phrase = phrase.removeprefix("[unk] ").removesuffix(" [unk]")
+        if help_phrase in HELP_PHRASES:
+            return help_phrase
+        return help_phrase if help_phrase in COMMANDS and help_phrase != "yes" else phrase
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame) and not self.detected:
-            phrase = self.recognized_help(frame.audio)
-            if phrase is not None:
+            phrase = self.recognize(frame.audio)
+            if phrase in HELP_PHRASES:
                 self.detected = True
                 await self.submit_case(phrase)
+            elif self.booking and phrase:
+                try:
+                    prompt = await asyncio.to_thread(self.booking.respond, phrase)
+                except (OSError, ValueError, KeyError, TypeError):
+                    self.booking.finished = True
+                    prompt = "I could not confirm the booking. Say I need help."
+                    self.booking.prompt = prompt
+                if prompt:
+                    try:
+                        audio = await asyncio.to_thread(speak, prompt)
+                    except (OSError, subprocess.SubprocessError, ValueError):
+                        logger.error("Could not play the booking prompt.")
+                        return
+                    await self.push_frame(OutputAudioRawFrame(audio, SAMPLE_RATE, 1))
 
 
 def create_mock_case(call_id: str, phrase: str, api_port: int) -> str:
@@ -84,7 +126,7 @@ def create_mock_case(call_id: str, phrase: str, api_port: int) -> str:
     primary = next((row for row in departments if row["departmentId"] in {"general-medicine", "general"}), None)
     body = json.dumps({
         "callId": call_id,
-        "priority": "ROUTINE",
+        "priority": "EMERGENCY" if phrase == "emergency" else "ROUTINE",
         "summary": "Phone caller requested staff assistance.",
         **({"departmentId": primary["departmentId"]} if primary else {}),
     }).encode("utf-8")
@@ -126,10 +168,17 @@ def create_app(
     model: Model | None = None, api_port: int = 4100, enable_handoff: bool = False,
     outcome_token: str = "",
     rate_limit_audio: bytes | None = None,
+    demo_booking: bool = False,
+    voice_keys: tuple[str, str] | None = None,
+    demo_callers: dict[str, str] | None = None,
+    patient_pin: bool = False,
 ) -> FastAPI:
+    if patient_pin and (not voice_keys or not demo_booking or demo_callers is not None):
+        raise ValueError("PIN mode requires Sarvam booking without a caller map.")
     app = FastAPI()
     requested_calls: set[str] = set()
     approved_transfers: dict[str, float] = {}
+    emergency_calls: set[str] = set()
     started_transfers: set[str] = set()
     unanswered_transfers: set[str] = set()
     recent_calls: deque[tuple[float, str]] = deque()
@@ -149,6 +198,8 @@ def create_app(
             if CallSid in started_transfers and DialCallStatus == "no-answer":
                 unanswered_transfers.add(CallSid)
                 logger.info("Exotel reported an unanswered nurse call.")
+                if CallSid in emergency_calls:
+                    return Response(status_code=302, headers={"Cache-Control": "no-store"})
             return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
     if outcome_token and enable_handoff:
@@ -169,6 +220,9 @@ def create_app(
         if provider != "exotel" or not call.stream_id:
             await websocket.close(code=1008)
             return
+        caller = normalize_caller(call.from_number) or "unknown"
+        patient_id = demo_callers.get(caller) if demo_callers is not None else None
+        can_book = demo_booking and not patient_pin and (demo_callers is None or patient_id is not None)
         limited = False
         if rate_limit_audio is not None:
             now = monotonic()
@@ -177,12 +231,6 @@ def create_app(
                 caller_counts[expired] -= 1
                 if caller_counts[expired] == 0:
                     del caller_counts[expired]
-            caller = "".join(char for char in (call.from_number or "") if char.isascii() and char.isdigit())
-            if len(caller) == 11 and caller.startswith("0"):
-                caller = "91" + caller[1:]
-            elif len(caller) == 10:
-                caller = "91" + caller
-            caller = caller or "unknown"
             limited = caller_counts.get(caller, 0) >= 5
             if not limited:
                 recent_calls.append((now, caller))
@@ -206,11 +254,13 @@ def create_app(
                     await worker.stop_when_done()
                     return
 
-        async def submit_case(phrase: str) -> None:
+        async def submit_case(phrase: str) -> bool:
             nonlocal transfer_task
             call_id = call.call_id
-            if not call_id or call_id in requested_calls:
-                return
+            if not call_id:
+                return False
+            if call_id in requested_calls:
+                return transfer_task is not None
             # Reserve before posting so repeat speech or a reconnect cannot create a second case.
             requested_calls.add(call_id)
             try:
@@ -218,8 +268,26 @@ def create_app(
                 logger.info("Created a supervisor case for a phone help request.")
                 if enable_handoff:
                     transfer_task = asyncio.create_task(wait_for_nurse(case_id, call_id))
+                return True
             except OSError:
                 logger.warning("Could not confirm a case was created. Check the mock API before retrying.")
+                return False
+
+        async def emergency():
+            nonlocal transfer_task
+            if not call.call_id or not enable_handoff:
+                return
+            if transfer_task:
+                transfer_task.cancel()
+            async def transfer():
+                try:
+                    await asyncio.to_thread(create_mock_case, call.call_id, "emergency", api_port)
+                except OSError:
+                    logger.warning("Emergency alert unavailable.")
+                emergency_calls.add(call.call_id)
+                approved_transfers[call.call_id] = monotonic() + HANDOFF_ROUTE_SECONDS
+                await worker.stop_when_done()
+            transfer_task = asyncio.create_task(transfer())
 
         transport = FastAPIWebsocketTransport(
             websocket=websocket,
@@ -234,8 +302,14 @@ def create_app(
         processors = [transport.input()]
         if not limited:
             processors.extend([VADProcessor(vad_analyzer=SileroVADAnalyzer()), InterruptOnSpeech()])
-            if model is not None:
-                processors.append(DetectHelpRequest(model, submit_case))
+            if voice_keys:
+                keypad = PatientKeypad(api_port, caller) if patient_pin else None
+                processors.append(VoiceDirectory(*voice_keys, api_port, can_book,
+                                                 submit_case if enable_handoff else None, patient_id, keypad,
+                                                 emergency if enable_handoff and patient_pin else None))
+            elif model is not None:
+                booking = DemoBooking(api_port, patient_id) if can_book else None
+                processors.append(PhoneConversation(model, submit_case, booking))
         processors.append(transport.output())
         worker = PipelineWorker(
             Pipeline(processors),
@@ -280,10 +354,25 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=5002)
     parser.add_argument("--vosk-model", help="Path to an unpacked Vosk model for the mock supervisor queue")
     parser.add_argument("--handoff", action="store_true", help="Enable the Exotel Passthru handoff for a live accepted case")
+    parser.add_argument("--demo-booking", action="store_true", help="Enable synthetic booking with Windows speech synthesis")
     parser.add_argument("--rate-limit-audio", help="Path to the WAV played when a caller exceeds five calls per minute")
+    parser.add_argument("--sarvam", action="store_true", help="Sarvam and OpenAI hospital conversation")
+    parser.add_argument("--patient-pin", action="store_true", help="Use the local patient PIN demo")
     options = parser.parse_args()
-    if options.handoff and not options.vosk_model:
-        parser.error("--handoff requires --vosk-model.")
+    demo_callers = None
+    if os.getenv("SWAGAT_DEMO_CALLER_MAP") is not None:
+        try:
+            demo_callers = caller_mapping(os.environ["SWAGAT_DEMO_CALLER_MAP"])
+        except ValueError:
+            parser.error("Invalid SWAGAT_DEMO_CALLER_MAP. Use number=patientId pairs separated by commas.")
+    key = os.getenv("OPENAI_API_KEY") if options.sarvam else None
+    sarvam = os.getenv("SARVAM_API_KEY")
+    if options.sarvam and (not sarvam or not key or options.vosk_model):
+        parser.error("--sarvam requires SARVAM_API_KEY and OPENAI_API_KEY and runs separately from Vosk.")
+    if options.demo_booking and not options.vosk_model and not options.sarvam:
+        parser.error("--demo-booking requires --vosk-model.")
+    if options.handoff and not options.vosk_model and not options.sarvam:
+        parser.error("--handoff requires --vosk-model or --sarvam.")
     route_token = os.environ.get("EXOTEL_GREETING_ROUTE_TOKEN", "")
     if len(route_token) < 24 or not route_token.isascii() or not route_token.isalnum():
         parser.error("Set EXOTEL_GREETING_ROUTE_TOKEN to a random alphanumeric value of at least 24 characters.")
@@ -294,6 +383,10 @@ if __name__ == "__main__":
             load_greeting(options.greeting), route_token,
             model=model, api_port=int(os.environ.get("MOCK_API_PORT", "4100")),
             enable_handoff=options.handoff,
+            demo_booking=options.demo_booking,
+            demo_callers=demo_callers,
+            patient_pin=options.patient_pin,
+            voice_keys=(key, sarvam) if options.sarvam else None,
             outcome_token=os.environ.get("SWAGAT_TRANSFER_OUTCOME_TOKEN", ""),
             rate_limit_audio=load_greeting(options.rate_limit_audio) if options.rate_limit_audio else None,
         ),

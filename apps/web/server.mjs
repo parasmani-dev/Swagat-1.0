@@ -7,9 +7,71 @@ import { createApiClient } from './client.mjs';
 const root = fileURLToPath(new URL('./public', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json' };
 const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
-export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers,apiOrigin='http://127.0.0.1:4100' } = {}) {
+async function readBody(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 8192) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+export function createWebServer({ supervisorApi, triageApi, listUnansweredTransfers, patientBaseUrl, apiOrigin = patientBaseUrl ?? "http://127.0.0.1:4100" } = {}) {
   return createServer(async (request, response) => {
     const pathname = request.url.split('?')[0];
+    if (patientBaseUrl && request.method === 'GET' && pathname === '/patient-mode') {
+      try {
+        const health = await fetch(new URL('/health', patientBaseUrl), { signal: AbortSignal.timeout(3000) });
+        const { patientPin, mode } = await health.json();
+        return response.writeHead(200, jsonHeaders).end(JSON.stringify({ patientPin: !!patientPin, diagnostics: mode === 'postgres' }));
+      } catch {
+        return response.writeHead(502, jsonHeaders).end(JSON.stringify({ message: 'Hospital API unavailable.' }));
+      }
+    }
+    if (supervisorApi && patientBaseUrl && request.method === 'POST' && ['/staff/register', '/staff/pin-setup', '/staff/recover-id'].includes(pathname)) {
+      if (request.headers['content-type'] !== 'application/json' || request.headers['sec-fetch-site'] === 'cross-site') {
+        return response.writeHead(403).end();
+      }
+      try {
+        const body = await readBody(request);
+        if (!body) return response.writeHead(413, jsonHeaders).end(JSON.stringify({ message: 'Request too large.' }));
+        const upstream = await fetch(new URL('/internal/reception/' + pathname.slice('/staff/'.length), patientBaseUrl), {
+          method: 'POST', headers: { authorization: 'Bearer mock-supervisor', 'content-type': 'application/json' },
+          body, redirect: 'error', signal: AbortSignal.timeout(5000),
+        });
+        return response.writeHead(upstream.status, jsonHeaders).end(await upstream.text());
+      } catch {
+        return response.writeHead(502, jsonHeaders).end(JSON.stringify({ message: 'Hospital API unavailable.' }));
+      }
+    }
+    if (patientBaseUrl && pathname.startsWith('/patient-api/')) {
+      const path = pathname.slice('/patient-api'.length);
+      const allowed = request.method === 'GET'
+        ? ['/appointments', '/directory/departments', '/directory/doctors', '/slots']
+        : request.method === 'POST' ? ['/verification/challenges', '/verification/confirm', '/verification/pin', '/appointments'] : [];
+      const cancellation = request.method === 'POST' && /^\/appointments\/[a-zA-Z0-9-]+\/cancel$/.test(path);
+      const diagnostic = request.method === 'GET'
+        ? /^\/diagnostic-orders(?:\/[a-zA-Z0-9-]+\/visit-options)?$/.test(path)
+        : request.method === 'POST' && /^\/diagnostic-orders\/[a-zA-Z0-9-]+\/(?:book|review\/reschedule)$/.test(path);
+      if (!allowed.includes(path) && !cancellation && !diagnostic) return response.writeHead(404).end();
+      const headers = {};
+      for (const name of ['authorization', 'content-type', 'idempotency-key']) {
+        if (request.headers[name]) headers[name] = request.headers[name];
+      }
+      try {
+        const body = request.method === 'POST' ? await readBody(request) : undefined;
+        if (body === null) return response.writeHead(413, jsonHeaders).end(JSON.stringify({ message: 'Request too large.' }));
+        const upstream = await fetch(patientBaseUrl + request.url.slice('/patient-api'.length), {
+          method: request.method, headers, redirect: 'error', signal: AbortSignal.timeout(5000),
+          body,
+        });
+        const data = await upstream.text();
+        return response.writeHead(upstream.status, jsonHeaders).end(data);
+      } catch {
+        return response.writeHead(502, jsonHeaders).end(JSON.stringify({ message: 'Hospital API unavailable.' }));
+      }
+    }
     if(pathname.startsWith('/v1/')){
       const allowed=/^\/v1\/(?:staff\/(?:hospital|schedule\/(?:validate|sync))|directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:cancel|reschedule))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|book|cancel|review\/reschedule))?)?|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
       if(!allowed.test(pathname)||!['GET','POST','PATCH'].includes(request.method))return response.writeHead(404,jsonHeaders).end(JSON.stringify({message:'Route unavailable.'}));
@@ -57,8 +119,8 @@ export function createWebServer({ supervisorApi, triageApi, listUnansweredTransf
       }
       return;
     }
-    const pages = { '/': '/index.html','/hospital':'/hospital.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
-    const requested = (pathname === '/'||pathname==='/hospital'|| (deskApi && pathname === '/' + desk)) ? pages[pathname] : pathname;
+    const pages = { '/': '/index.html','/pin':'/pin.html','/hospital':'/hospital.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
+    const requested = (pathname === '/'||pathname==='/hospital'||pathname==='/pin'|| (deskApi && pathname === '/' + desk)) ? pages[pathname] : pathname;
     const path = join(root, requested);
     try {
       if ((!supervisorApi && path === join(root, 'supervisor.html')) ||
@@ -87,5 +149,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     });
     desks.listUnansweredTransfers = () => requestOutcomes('/unanswered-transfers');
   }
-  createWebServer({...desks,apiOrigin:'http://127.0.0.1:'+Number(process.env.MOCK_API_PORT??4100)}).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
+  createWebServer({ ...desks, patientBaseUrl: clientOptions.baseUrl }).listen(port, '127.0.0.1', () => console.log('Swagat web on http://127.0.0.1:' + port));
 }

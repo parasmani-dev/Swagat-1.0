@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["fastapi", "pipecat-ai[websocket]==1.19.0", "uvicorn", "vosk==0.3.45"]
+# dependencies = ["httpx", "fastapi", "pipecat-ai[websocket]==1.19.0", "uvicorn", "vosk==0.3.45"]
 # ///
 
 """Exercise the local Exotel protocol without provider credentials or a model download."""
@@ -8,7 +8,9 @@
 import asyncio
 import base64
 import json
+import os
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,7 +23,7 @@ from urllib.request import urlopen
 import uvicorn
 from loguru import logger
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosedOK, InvalidStatus
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "phone-agent"))
 logger.disable("pipecat")
@@ -102,6 +104,416 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
                 if number == 5:
                     await asyncio.wait_for(ws.wait_closed(), 5)
                     self.assertEqual((await self.get(ROUTE + "/handoff?CallSid=5"))[0], 302)
+
+    def start_api(self, callers=False, pin=False):
+        api = subprocess.Popen([
+            "node", "--input-type=module", "-e",
+            "import {createMockApi} from './apps/api/server.mjs'; "
+            f"const api = createMockApi({{demoCallerSessions: {json.dumps(callers)}, patientPin: {json.dumps(pin)}}}); "
+            "api.listen(0, '127.0.0.1', () => console.log(api.address().port));",
+        ], cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE,
+            env={**os.environ, "SWAGAT_HOSPITAL_DATASET": "legacy-test"})
+        self.addCleanup(api.stdout.close)
+        self.addCleanup(api.wait)
+        self.addCleanup(api.terminate)
+        return int(api.stdout.readline())
+
+    async def test_new_patient_call(self):
+        import httpx
+        from patient_pin import PatientKeypad
+        from realtime_directory import turn
+
+        port = await asyncio.to_thread(self.start_api, pin=True)
+        keypad = PatientKeypad(port, "919000000009")
+        history = []
+        prompts = []
+        transcript = ""
+
+        async def respond(request):
+            if request.url.path == "/speech-to-text":
+                return httpx.Response(200, json={"transcript": transcript, "language_code": "en-IN"})
+            self.assertNotIn("Mira", request.content.decode())
+            self.assertNotIn("1995", request.content.decode())
+            return httpx.Response(200, json={"output": [{
+                "type": "function_call", "call_id": "proposal", "name": "propose_booking",
+                "arguments": '{"slotId":"slot-1"}',
+            }]})
+
+        async def render(client, key, text, language="en-IN"):
+            prompts.append(text)
+            return FALLBACK
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            async def say(text):
+                nonlocal transcript
+                transcript = text
+                await turn(client, "test", "test", port, history, GREETING, keypad.booking,
+                           pin_mode=True, keypad=keypad)
+                return prompts[-1]
+
+            with patch("realtime_directory.synthesize", render):
+                await say("I'm a new patient")
+                await say("My name is Mira Shah")
+                self.assertIn("repeat", await say("31 February 1995"))
+                await say("15th March 1995")
+                self.assertIn("Mira Shah", await say("female"))
+                self.assertIn("start again", await say("no"))
+                self.assertFalse(keypad.patient_id)
+                for text in ("Mira Shah", "15 March 1995", "female"):
+                    await say(text)
+                self.assertIn("Your patient ID", await say("yes"))
+                self.assertFalse(history)
+                self.assertIsNone(keypad.booking)
+                for digit in "456789#456789#":
+                    prompt = await asyncio.to_thread(keypad.press, digit)
+                self.assertIn("PIN is set", prompt)
+                self.assertIn("Cardiology", prompt)
+                self.assertIn("Which department", await say("Book an appointment"))
+                self.assertIn("Which doctor", await say("I want Cardiology"))
+                self.assertIn("openings", await say("earliest available"))
+                self.assertIn("Which doctor", await say("General Medicine"))
+                self.assertIn("Which date", await say("Ananya Vardhan"))
+                self.assertIn("first available date", await say("15 January 2026"))
+                self.assertIn("Which time", await say("15th January"))
+                self.assertIn("nine thirty", await say("the second one"))
+                self.assertIn("No appointment", await say("No"))
+                self.assertIn("Which time", await say("१५ जनवरी २०३०"))
+                self.assertIn("nine in the morning", await say("सुबह नौ बजे"))
+                self.assertIn("say yes", await say("Could you repeat that?"))
+                self.assertEqual(await say("Yes, please book it"), "Your appointment is booked.")
+                self.assertIn("Cardiology", await say("What departments do you have?"))
+                self.assertIn("Dr.", await say("Which doctors are in General Medicine?"))
+                self.assertIn("openings", await say("What is the earliest slot?"))
+                rows = await asyncio.to_thread(keypad.booking.request, "appointments")
+                self.assertEqual([row["patientId"] for row in rows], [keypad.patient_id])
+                self.assertNotIn("456789", str(history))
+                self.assertIn("Say yes to cancel", await say("Please cancel my appointment"))
+                self.assertIn("still confirmed", await say("no"))
+                self.assertIn("Say yes to cancel", await say("Cancel my appointment on 15 January"))
+                self.assertIn("cancelled", await say("Yes, cancel it"))
+                self.assertEqual((await asyncio.to_thread(keypad.booking.request, "appointments"))[0]["status"], "CANCELLED")
+                self.assertIn("identify", PatientKeypad(port, "unknown").register("register"))
+                duplicate = PatientKeypad(port, "919000000009")
+                for phrase in ("register", "Mira Shah", "15 March 1995", "female", "yes"):
+                    reply = await asyncio.to_thread(duplicate.register, phrase)
+                self.assertIn("already be registered", reply)
+                self.assertFalse(duplicate.patient_id)
+
+    async def test_patient_pin(self):
+        import httpx
+        from patient_pin import PatientKeypad
+
+        port = await asyncio.to_thread(self.start_api, pin=True)
+        mobile = "+919000000001"
+        details = {"name": "Demo Patient", "dateOfBirth": "1990-01-01", "gender": "female", "mobile": mobile}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+            path = "/internal/reception/register"
+            self.assertEqual((await client.post(path, json=details)).status_code, 401)
+            headers = {"Authorization": "Bearer mock-supervisor"}
+            response = await client.post(path, json=details, headers=headers)
+            self.assertEqual(response.status_code, 201)
+            patient = response.json()["patientId"]
+            self.assertEqual((await client.post(path, json=details, headers=headers)).status_code, 409)
+            self.assertEqual((await client.post("/v1/verification/challenges", json={"patientId": patient})).status_code, 403)
+            pin = "864207"
+            async def enter(caller, digits):
+                keypad = PatientKeypad(port, caller)
+                for digit in digits:
+                    await asyncio.to_thread(keypad.press, digit)
+                return keypad.booking
+
+            enroll = f"*{patient}#{pin}#{pin}#"
+            self.assertIsNone(await enter("unknown", enroll))
+            self.assertIsNone(await enter("919000000002", enroll))
+            self.assertIsNone(await enter(mobile[1:], f"*{patient}#{pin}#000000#"))
+            booking = await enter(mobile[1:], enroll)
+            self.assertIsNotNone(booking)
+            self.assertIsNone(await enter(mobile[1:], enroll))
+            booking.selected = "slot-1"
+            self.assertEqual(await asyncio.to_thread(booking.confirm), "Your appointment is booked.")
+            returning = await enter("unknown", f"{patient}#{pin}#")
+            self.assertEqual((await asyncio.to_thread(returning.request, "appointments"))[0]["patientId"], patient)
+            prompts = []
+
+            async def render(client, key, text):
+                prompts.append(text)
+                return FALLBACK
+
+            with patch("realtime_directory.synthesize", render):
+                await self.start(voice_keys=("test", "test"), api_port=port, demo_booking=True, patient_pin=True)
+                async with connect(f"ws://{self.origin}{ROUTE}") as ws:
+                    await self.begin(ws, "pin")
+                    await self.media(ws, "pin")
+                    for value in (patient, pin):
+                        for digit in value + "#":
+                            await ws.send(json.dumps({"event": "dtmf", "dtmf": {"digit": digit}}))
+                        self.assertEqual(await self.media(ws, "pin"), FALLBACK)
+            self.assertIn("You are verified", prompts[-1])
+            self.assertNotIn(pin, " ".join(prompts))
+            setup = "/internal/reception/pin-setup"
+            existing = {"patientId": "100001", "mobile": "+12025550101"}
+            self.assertEqual((await client.post(setup, json=existing)).status_code, 401)
+            self.assertEqual((await client.post(setup, json={**existing, "mobile": mobile}, headers=headers)).status_code, 404)
+            self.assertEqual((await client.post(setup, json=existing, headers=headers)).status_code, 200)
+            caller = phone.normalize_caller(existing["mobile"])
+            other = await enter(caller, f"*100001#{pin}#{pin}#")
+            self.assertIsNotNone(other)
+            other.selected = "slot-2"
+            self.assertEqual(await asyncio.to_thread(other.confirm), "Your appointment is booked.")
+            other_rows = await asyncio.to_thread(other.request, "appointments")
+            self.assertEqual([r["patientId"] for r in other_rows], ["100001"])
+            own = (await asyncio.to_thread(returning.request, "appointments"))[0]
+            from realtime_directory import propose_cancellation
+            prompt = await asyncio.to_thread(propose_cancellation, returning, {"doctorId": "DR001", "time": "09:00"},
+                                             "Cancel my 9:00 AM appointment with Dr. Vardhan")
+            self.assertIn("Say yes to cancel", prompt)
+            self.assertEqual((await asyncio.to_thread(returning.request, "appointments"))[0]["status"], "CONFIRMED")
+            path = "/v1/appointments/" + own["appointmentId"] + "/cancel"
+            body = {"confirmedByPatient": True, "expectedSlotId": own["slotId"]}
+            response = await client.post(path, json=body, headers={**other.headers, "Idempotency-Key": "cross-patient"})
+            self.assertEqual(response.status_code, 404)
+            response = await client.post("/v1/appointments", json={**body, "slotId": "slot-1", "patientId": patient},
+                                         headers={**other.headers, "Idempotency-Key": "wrong-owner"})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual((await client.post(setup, json=existing, headers=headers)).status_code, 200)
+            self.assertEqual((await client.get("/v1/appointments", headers=other.headers)).status_code, 403)
+            self.assertIsNone(await enter(caller, f"100001#{pin}#"))
+            replacement = "450819"
+            recovered = await enter(caller, f"*100001#{replacement}#{replacement}#")
+            self.assertIsNotNone(recovered)
+            self.assertIsNone(await enter(caller, f"100001#{pin}#"))
+            self.assertIsNotNone(await enter(caller, f"100001#{replacement}#"))
+            self.assertEqual((await asyncio.to_thread(returning.request, "appointments"))[0]["status"], "CONFIRMED")
+            response = await client.post(path, json=body, headers={**returning.headers, "Idempotency-Key": "owner"})
+            self.assertEqual(response.json()["status"], "CANCELLED")
+            self.assertEqual((await asyncio.to_thread(recovered.request, "appointments"))[0]["status"], "CONFIRMED")
+            for expected in [401] * 5 + [429]:
+                response = await client.post("/v1/verification/pin", json={"patientId": patient, "pin": "000000"})
+                self.assertEqual(response.status_code, expected)
+
+    async def test_emergency_bypasses_approval(self):
+        import httpx
+        from realtime_directory import turn
+
+        port = await asyncio.to_thread(self.start_api, pin=True)
+        prompts = []
+
+        async def response(request):
+            self.assertEqual(request.url.path, "/speech-to-text")
+            return httpx.Response(200, json={"transcript": "This is an emergency"})
+
+        async def render(client, key, text):
+            prompts.append(text)
+            return FALLBACK
+
+        async def simulated_turn(client, *args):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as stub:
+                return await turn(stub, *args)
+
+        with patch("realtime_directory.turn", simulated_turn), patch("realtime_directory.synthesize", render):
+            await self.start(voice_keys=("test", "test"), api_port=port, demo_booking=True, patient_pin=True)
+            async with connect(f"ws://{self.origin}{ROUTE}") as ws:
+                await self.begin(ws, "urgent", "")
+                await self.media(ws, "urgent")
+                from demo_booking import speak
+                pcm = await asyncio.to_thread(speak, "This is an emergency.")
+                pcm += bytes(24000)
+                for index in range(0, len(pcm), 320):
+                    payload = base64.b64encode(pcm[index:index + 320]).decode()
+                    try:
+                        await ws.send(json.dumps({"event": "media", "media": {"payload": payload}}))
+                    except ConnectionClosedOK:
+                        break
+                    await asyncio.sleep(0.02)
+                await asyncio.wait_for(ws.wait_closed(), 5)
+            self.assertIn("one one two", prompts[0])
+            self.assertEqual((await self.get(ROUTE + "/handoff?CallSid=urgent"))[0], 200)
+            self.assertEqual((await self.get(ROUTE + "/transfer-result?CallSid=urgent&DialCallStatus=no-answer"))[0], 302)
+            async with httpx.AsyncClient(trust_env=False) as client:
+                cases = await client.get(f"http://127.0.0.1:{port}/v1/escalations",
+                                         headers={"Authorization": "Bearer mock-supervisor"})
+                self.assertEqual(cases.json()[0]["priority"], "EMERGENCY")
+
+    async def test_two_callers(self):
+        from realtime_directory import VoiceDirectory, propose, propose_cancellation
+
+        port = await asyncio.to_thread(self.start_api, True)
+        callers = phone.caller_mapping("9000000001=100001,09000000002=100002")
+        agents = []
+
+        def capture(*args):
+            agent = VoiceDirectory(*args)
+            agents.append(agent)
+            return agent
+
+        with patch.object(phone, "VoiceDirectory", capture):
+            await self.start(voice_keys=("test", "test"), api_port=port,
+                             demo_booking=True, demo_callers=callers)
+            for index, number in enumerate(["+919000000001", "919000000002", "9000000003", ""]):
+                async with connect(f"ws://{self.origin}{ROUTE}") as ws:
+                    await self.begin(ws, str(index), number)
+                    await self.media(ws, str(index))
+        first, second, unknown, hidden = [agent.booking for agent in agents]
+        self.assertIsNone(unknown)
+        self.assertIsNone(hidden)
+        for patient, slot in [(first, "slot-1"), (second, "slot-2")]:
+            await asyncio.to_thread(propose, patient, slot)
+            self.assertEqual(await asyncio.to_thread(patient.confirm), "Your appointment is booked.")
+            rows = await asyncio.to_thread(patient.request, "appointments")
+            self.assertEqual([(row["patientId"], row["slotId"]) for row in rows],
+                             [(patient.caller_patient_id, slot)])
+        args = {"doctorId": "DR001", "time": "09:00"}
+        phrase = "Cancel my 9:00 AM appointment with Dr. Vardhan"
+        other = phone.DemoBooking(port, "100002")
+        self.assertIn("no confirmed appointment", await asyncio.to_thread(propose_cancellation, other, args, phrase))
+        self.assertEqual((await asyncio.to_thread(first.request, "appointments"))[0]["status"], "CONFIRMED")
+        owner = phone.DemoBooking(port, "100001")
+        self.assertIn("Cancelled", await asyncio.to_thread(propose_cancellation, owner, args, phrase))
+        self.assertEqual((await asyncio.to_thread(second.request, "appointments"))[0]["status"], "CONFIRMED")
+
+    async def test_spoken_times(self):
+        from realtime_directory import lookup, speak_times
+
+        port = await asyncio.to_thread(self.start_api)
+        groups = await asyncio.to_thread(lookup, port, "availability", {
+            "doctorId": "DR009", "date": "2030-01-14",
+        })
+        sentence = speak_times(groups[0])
+        self.assertEqual(sentence.count("Dr. Farah Qureshi"), 1)
+        self.assertIn("nine in the morning, nine thirty in the morning or two in the afternoon", sentence)
+        from realtime_directory import spoken_time
+        self.assertEqual(spoken_time("12:00"), "noon")
+        self.assertEqual(spoken_time("14:30"), "two thirty in the afternoon")
+        self.assertNotIn("slot-", sentence)
+
+    async def test_sarvam_directory(self):
+        import httpx
+        import io
+        from realtime_directory import turn
+
+        port = await asyncio.to_thread(self.start_api)
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", ""))
+            audio.writeframes(FALLBACK)
+
+        async def respond(request):
+            if request.url.path == "/speech-to-text":
+                self.assertIn(b"RIFF", request.content)
+                return httpx.Response(200, json={"transcript": "Where is Cardiology?", "language_code": "en-IN"})
+            body = json.loads(request.content)
+            if request.url.path == "/text-to-speech":
+                self.assertEqual(body["text"], "Heart Centre, Floor 2")
+                return httpx.Response(200, json={"audios": [base64.b64encode(buffer.getvalue()).decode()]})
+            self.assertEqual(body["model"], "gpt-4.1-mini")
+            if body["input"][-1].get("type") != "function_call_output":
+                return httpx.Response(200, json={"output": [{
+                    "type": "function_call", "call_id": "one", "name": "directory",
+                    "arguments": '{"departmentId":"cardiology"}',
+                }]})
+            result = json.loads(body["input"][-1]["output"])
+            self.assertEqual(len(result["doctors"]), 5)
+            return httpx.Response(200, json={"output": [{"type": "message", "content": [
+                {"type": "output_text", "text": result["departments"][0]["location"]},
+            ]}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            history = []
+            for _ in range(2):
+                self.assertEqual(await turn(client, "test", "test", port, history, GREETING), FALLBACK)
+            self.assertEqual(len(history), 8)
+        booking = phone.DemoBooking(port)
+        spoken = []
+        phrases = iter(["Book the first slot", "No", "Book the first slot", "Yes", "Yes"])
+
+        async def book_response(request):
+            if request.url.path == "/speech-to-text":
+                return httpx.Response(200, json={"transcript": next(phrases), "language_code": "en-IN"})
+            body = json.loads(request.content)
+            if request.url.path == "/text-to-speech":
+                spoken.append(body["text"])
+                return httpx.Response(200, json={"audios": [base64.b64encode(buffer.getvalue()).decode()]})
+            self.assertIn("propose_booking", [t["name"] for t in body["tools"]])
+            return httpx.Response(200, json={"output": [{
+                "type": "function_call", "call_id": "proposal", "name": "propose_booking",
+                "arguments": '{"slotId":"slot-1"}',
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(book_response)) as client:
+            history = []
+            for _ in range(5):
+                await turn(client, "test", "test", port, history, GREETING, booking)
+        self.assertIn("nine in the morning", spoken[0])
+        self.assertIn("No appointment was booked", spoken[1])
+        self.assertEqual(spoken[-2:], ["Your appointment is booked."] * 2)
+        records = await asyncio.to_thread(booking.request, "appointments")
+        self.assertEqual([r["slotId"] for r in records if r["slotId"] == "slot-1"], ["slot-1"])
+        cancellation = phone.DemoBooking(port)
+        phrases = iter(["Don't cancel my 9:00 AM appointment with Dr. Vardhan",
+                        "Cancel my 9:00 AM appointment with Dr. Vardhan", "Yes"])
+
+        async def cancel_response(request):
+            if request.url.path != "/v1/responses":
+                return await book_response(request)
+            return httpx.Response(200, json={"output": [{
+                "type": "function_call", "call_id": "cancel", "name": "propose_cancellation",
+                "arguments": '{"doctorId":"DR001","time":"09:00"}',
+            }]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(cancel_response)) as client:
+            history = []
+            for index in range(3):
+                await turn(client, "test", "test", port, history, GREETING, cancellation)
+                rows = await asyncio.to_thread(cancellation.request, "appointments")
+                self.assertEqual(next(r["status"] for r in rows if r["slotId"] == "slot-1"),
+                                 "CONFIRMED" if index == 0 else "CANCELLED")
+        self.assertIn("Cancelled your appointment with Dr. Ananya Vardhan", spoken[-1])
+        phrases = iter(["Can I speak to a nurse?"])
+        request_help = unittest.mock.AsyncMock(return_value=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(book_response)) as client:
+            await turn(client, "test", "test", port, [], GREETING, booking, request_help)
+        request_help.assert_awaited_once_with("i need a person")
+        self.assertIn("stay on the line", spoken[-1])
+        async with asyncio.timeout(5):
+            await self.start(voice_keys=("test", "test"), api_port=port, demo_booking=True)
+            async with connect(f"ws://{self.origin}{ROUTE}") as ws:
+                await self.begin(ws, "directory")
+                self.assertEqual(await self.media(ws, "directory"), GREETING)
+
+    async def test_booking_over_exotel(self):
+        port = await asyncio.to_thread(self.start_api)
+        phrases = iter(["book an appointment", "first", "no", "second", "yes", "yes"])
+        prompts = []
+
+        def render(prompt):
+            prompts.append(prompt)
+            return FALLBACK
+
+        with patch.object(phone, "KaldiRecognizer") as recognizer, patch.object(phone, "speak", render):
+            recognizer.return_value.AcceptWaveform.return_value = True
+            recognizer.return_value.Result.side_effect = lambda: json.dumps({"text": next(phrases)})
+            await self.start(model=object(), demo_booking=True, api_port=port)
+            async with connect(f"ws://{self.origin}{ROUTE}") as ws:
+                await self.begin(ws, "booking")
+                await self.media(ws, "booking")
+                payload = base64.b64encode(bytes(1600)).decode()
+                for _ in range(5):
+                    await ws.send(json.dumps({"event": "media", "media": {"payload": payload}}))
+                    self.assertEqual(await self.media(ws, "booking"), FALLBACK)
+                await ws.send(json.dumps({"event": "media", "media": {"payload": payload}}))
+                await asyncio.sleep(0.2)
+        self.assertIn("09:30", prompts[3])
+        self.assertEqual(prompts[-1], "Your appointment is booked.")
+        patient = phone.DemoBooking(port)
+        patient.respond("appointment")
+        records = patient.request("appointments")
+        self.assertEqual([record["slotId"] for record in records], ["slot-2"])
+        other = phone.DemoBooking(port)
+        other.respond("appointment")
+        patient.respond("first")
+        other.respond("first")
+        patient.respond("yes")
+        self.assertIn("no longer available", other.respond("yes"))
 
     async def test_help_duplicate_and_no_answer_callback(self):
         recognized = []

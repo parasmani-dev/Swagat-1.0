@@ -40,19 +40,23 @@ async function bodyFrom(request,limit=8192) {
   catch { return reject(400, 'INVALID_JSON', 'Send a JSON object.'); }
 }
 
-export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now(),
+export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now(), seedAppointments = true, demoCallerSessions = false, patientPin = false,
   serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service',
   receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN,
   pinAttempts = Number(process.env.SWAGAT_PIN_ATTEMPTS ?? 5),
   pinCooldownSeconds = Number(process.env.SWAGAT_PIN_COOLDOWN_SECONDS ?? 600),
   voiceCallSeconds = Number(process.env.SWAGAT_VOICE_CALL_SECONDS ?? 900) } = {}) {
+  if (patientPin && (demoCallerSessions || (mode !== "mock" && !scheduling?.pin))) throw new Error("Invalid PIN configuration.");
   const { patients, staff, departments, doctors, slots } = structuredClone(fixture);
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
-  const appointments = new Map(fixture.scenarios.flatMap(s => s.appointments).map(
+  const initialAppointments = seedAppointments ? fixture.scenarios.flatMap(s => s.appointments) : [];
+  const appointments = new Map(initialAppointments.map(
     ({ appointmentId, patientId, slotId, status }) => [appointmentId, { appointmentId, patientId, slotId, status }],
   ));
   const challenges = new Map();
   const sessions = new Map();
+  const pins = new Map();
+  const attempts = new Map();
   const voicePins = new Map();
   const pinEnrollmentAudit = new Map();
   let pinIdentityFailures = [];
@@ -288,12 +292,17 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         onDuty: fixture.doctors.filter(doctor => ids.has(doctor.doctorId)).map(doctor => doctor.name),
       };
     },
-    listDepartments: () => departments.map(({ departmentId, name }) => ({ departmentId, name })),
     listLocations: () => (fixture.directory ?? []).map(row => ({
       departmentId: row.department_slug, name: row.name, floor: row.floor_label, wing: row.zone_wing,
     })),
-    listDoctors: ({ url }) => doctors.filter(doctor =>
-      !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')).map(({ doctorId, departmentId, name }) => ({ doctorId, departmentId, name })),
+    listDepartments: () => departments.filter(department => department.active).map(({ departmentId, name, location }) => ({
+      departmentId, name, location,
+      services: fixture.services.filter(service => service.active && service.departmentId === departmentId)
+        .map(({ serviceId, name, kind, durationMinutes }) => ({ serviceId, name, kind, durationMinutes })),
+    })),
+    listDoctors: ({ url }) => doctors.filter(doctor => doctor.active &&
+      (!url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')))
+      .map(({ doctorId, departmentId, name, designation, serviceIds }) => ({ doctorId, departmentId, name, designation, serviceIds })),
     listSlots: ({ url }) => slots.filter(slot => available(slot.slotId) &&
       (!url.searchParams.has('doctorId') || slot.doctorId === url.searchParams.get('doctorId'))).map(publicSlot),
     listAppointments({ actor }) {
@@ -414,10 +423,119 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     voiceCalls.delete(callId);
   }
 
+  function authorizePinSetup(patientId, mobile) {
+    pins.set(patientId, { mobile, until: Date.now() + 600000 });
+    attempts.delete(patientId);
+    for (const [token, owner] of sessions) {
+      if (owner === patientId) sessions.delete(token);
+    }
+  }
+
+  async function pinSession(body, enroll) {
+    const { patientId, pin, mobile } = body;
+    if (typeof patientId !== 'string' || !/^\d{1,12}$/.test(patientId) ||
+        typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
+      reject(400, 'INVALID_INPUT', 'Enter a patient ID and six-digit PIN.');
+    }
+    const record = pins.get(patientId);
+    const now = Date.now();
+    const previous = attempts.get(patientId);
+    const limit = previous && previous.until > now ? previous : { count: 0, until: now + 300000 };
+    if (limit.count >= 5) reject(429, 'LOCKED', 'Try again in five minutes or contact reception.');
+    limit.count++;
+    attempts.set(patientId, limit);
+    if (enroll) {
+      if (!record || record.hash || record.until < now || record.mobile !== mobile) {
+        reject(403, 'ENROLLMENT_UNAVAILABLE', 'Contact reception to set up your PIN.');
+      }
+      const salt = randomBytes(16);
+      const hash = await deriveScrypt(pin, salt, 32);
+      if (pins.get(patientId) !== record || record.until < Date.now()) reject(409, 'EXPIRED', 'Contact reception.');
+      pins.set(patientId, { salt, hash });
+    } else {
+      if (!record?.hash || !timingSafeEqual(record.hash, await deriveScrypt(pin, record.salt, 32))) {
+        reject(401, 'INVALID_PIN', 'Check your patient ID and PIN.');
+      }
+      if (pins.get(patientId) !== record) reject(401, 'INVALID_PIN', 'Sign in again.');
+    }
+    attempts.delete(patientId);
+    const accessToken = randomUUID();
+    sessions.set(accessToken, patientId);
+    return { patientId, accessToken };
+  }
+
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
-      if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode, ok: true });
+      const visit = url.pathname.match(/^\/v1\/diagnostic-orders\/([a-zA-Z0-9-]+)\/visit-options$/);
+      if (request.method === 'GET' && visit && scheduling?.visitOptions) {
+        const actor = await authenticate(request, 'patient');
+        return json(response, 200, await scheduling.visitOptions({ actor, params: { orderId: visit[1] },
+          appointmentId: url.searchParams.get('appointmentId') }));
+      }
+      if (patientPin && request.method === 'POST') {
+        if (url.pathname === '/internal/reception/recover-id') {
+          await authenticate(request, 'supervisor');
+          const { mobile, dateOfBirth } = await bodyFrom(request);
+          if (typeof mobile !== 'string' || typeof dateOfBirth !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+            reject(400, 'INVALID_INPUT', 'Enter the verified mobile and date of birth.');
+          }
+          const matches = scheduling?.pin ? await scheduling.pin.lookup(mobile, dateOfBirth)
+            : [...patientRecords.values()].filter(patient => patient.mobile === mobile && patient.dateOfBirth === dateOfBirth);
+          if (matches.length !== 1) reject(404, 'NOT_FOUND', 'No unique match. Check the information with reception.');
+          return json(response, 200, { patientId: matches[0].patientId });
+        }
+        if (['/internal/reception/register', '/internal/phone/register'].includes(url.pathname)) {
+          const byPhone = url.pathname === '/internal/phone/register';
+          await authenticate(request, byPhone ? 'service' : 'supervisor');
+          const body = await bodyFrom(request);
+          const problem = validateInput('Registration', body);
+          if (problem || !body.name.trim() || !body.gender.trim() || Date.parse(body.dateOfBirth) > Date.now()) {
+            reject(400, 'INVALID_INPUT', problem || 'Check the registration details.');
+          }
+          if (byPhone && !scheduling?.pin && [...patientRecords.values()].some(p => p.mobile === body.mobile)) {
+            reject(409, 'POSSIBLE_DUPLICATE', 'Use returning-patient or staff support.');
+          }
+          const patient = scheduling?.pin ? await scheduling.pin.register(body, byPhone) : handlers.registerPatient({ body });
+          if (!scheduling?.pin) authorizePinSetup(patient.patientId, body.mobile);
+          return json(response, 201, byPhone ? { patientId: patient.patientId } : patient);
+        }
+        if (url.pathname === '/internal/reception/pin-setup') {
+          await authenticate(request, 'supervisor');
+          const { patientId, mobile } = await bodyFrom(request);
+          if (scheduling?.pin) return json(response, 200, await scheduling.pin.setup(patientId, mobile));
+          const patient = patientRecords.get(patientId);
+          if (!patient || patient.mobile !== mobile) {
+            reject(404, 'NOT_FOUND', 'Check the patient ID and verified number on file.');
+          }
+          authorizePinSetup(patientId, mobile);
+          return json(response, 200, { patientId });
+        }
+        if (url.pathname === '/internal/phone/enroll' || url.pathname === '/v1/verification/pin') {
+          const enroll = url.pathname === '/internal/phone/enroll';
+          if (enroll) await authenticate(request, 'service');
+          const body = await bodyFrom(request);
+          if (typeof body.patientId !== 'string' || !/^\d{1,12}$/.test(body.patientId) ||
+              typeof body.pin !== 'string' || !/^\d{6}$/.test(body.pin)) {
+            reject(400, 'INVALID_INPUT', 'Enter a patient ID and six-digit PIN.');
+          }
+          return json(response, 200, await (scheduling?.pin ? scheduling.pin.session(body, enroll) : pinSession(body, enroll)));
+        }
+        if (['/v1/patients', '/v1/verification/challenges', '/v1/verification/confirm'].includes(url.pathname)) {
+          reject(403, 'PIN_REQUIRED', 'Use patient PIN sign-in or contact reception.');
+        }
+      }
+      if (demoCallerSessions && mode === 'mock' && request.method === 'POST' && url.pathname === '/internal/demo-caller-session') {
+        await authenticate(request, 'service');
+        const { patientId } = await bodyFrom(request);
+        if (!fixture.patients.some(patient => patient.patientId === patientId)) {
+          reject(404, 'NOT_FOUND', 'Unknown demo patient.');
+        }
+        const accessToken = randomUUID();
+        sessions.set(accessToken, patientId);
+        return json(response, 200, { accessToken, patientId });
+      }
+      if (request.method === 'GET' && url.pathname === '/health') return json(response, 200, { mode, ok: true, ...(patientPin && { patientPin }) });
       if (request.method === 'GET' && url.pathname === '/openapi.json') return json(response, 200, makeOpenApi());
       for (const { method, operation, options, pattern } of routes) {
         const match = url.pathname.match(pattern);
@@ -463,7 +581,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   });
 }
 
-export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now() } = {}) {
+export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now(), patientPin = false } = {}) {
   const { createPostgresScheduling } = await import('./persistence/postgres-scheduling.mjs');
   const { createPostgresAccess, createDemoVerificationProvider } = await import('./persistence/postgres-access.mjs');
   if (!pool && !connectionString) throw new Error('DATABASE_URL is required');
@@ -482,14 +600,16 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
     const adapter = createSyntheticHospitalAdapter(pool, [...fixture.slots, ...diagnosticSlots], clock);
     const scheduling = await createPostgresScheduling(pool, fixture.slots, fixture.patients, staff, adapter, reject, clock);
-    const diagnostics = createDiagnosticScheduling(pool, adapter, diagnosticSlots, reject, clock);
+    const diagnostics = createDiagnosticScheduling(pool, adapter, diagnosticSlots, reject, clock, fixture.slots);
     const { createReportDelayNotifications } = await import('./hospital/report-delay-notifications.mjs');
     const reportDelays = createReportDelayNotifications(pool, reject);
     const { createAppointmentNotifications } = await import('./persistence/appointment-notifications.mjs');
     const appointmentNotifications = createAppointmentNotifications(pool, reject);
     const {createScheduleAllocations}=await import('./hospital/schedule-allocations.mjs');
     const sheet=createScheduleAllocations(pool,reject);
-    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications,...sheet }, mode: 'postgres' });
+    const { createPostgresPin } = await import('./persistence/postgres-pin.mjs');
+    const pin = patientPin ? createPostgresPin(pool, scheduling, reject) : undefined;
+    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications, ...sheet, pin }, mode: 'postgres', patientPin });
     if (ownedPool) server.once('close', () => pool.end());
     return server;
   } catch (error) {
@@ -499,6 +619,11 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.MOCK_API_PORT ?? 4100);
-  const server = process.env.DATABASE_URL ? await createPostgresApi() : createMockApi();
+  const server = process.env.DATABASE_URL ? await createPostgresApi({ patientPin: process.env.SWAGAT_PATIENT_PIN === '1' })
+    : createMockApi({
+      seedAppointments: process.env.SWAGAT_EMPTY_DEMO !== '1',
+      demoCallerSessions: process.env.SWAGAT_DEMO_CALLERS === '1',
+      patientPin: process.env.SWAGAT_PATIENT_PIN === '1',
+    });
   server.listen(port, '127.0.0.1', () => console.log('Swagat API on http://127.0.0.1:' + port));
 }

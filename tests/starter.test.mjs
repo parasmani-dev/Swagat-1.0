@@ -127,6 +127,31 @@ test('demo staff routes require opt-in and reflect assignment, acceptance and no
   assert.equal(cases[1].transferStatus, undefined);
 });
 
+test('reception PIN recovery invalidates portal access and rejects the old PIN', async t => {
+  const backend = await start(t, createMockApi({ patientPin: true }));
+  const web = await start(t, createWebServer({ patientBaseUrl: backend + '/v1', supervisorApi: () => [] }));
+  const post = (url, body, headers = {}) => fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const patientId = '100001';
+  const mobile = '+12025550101';
+  const pin = '864207';
+  const authorize = () => post(web + '/staff/pin-setup', { patientId, mobile });
+  const login = () => post(web + '/patient-api/verification/pin', { patientId, pin });
+  assert.equal((await authorize()).status, 200);
+  const enrollment = await post(backend + '/internal/phone/enroll', { patientId, mobile, pin }, {
+    authorization: 'Bearer mock-service',
+  });
+  assert.equal(enrollment.status, 200);
+  const session = await login();
+  assert.equal(session.status, 200);
+  const { accessToken } = await session.json();
+  assert.equal((await authorize()).status, 200);
+  assert.equal((await login()).status, 401);
+  const stale = await fetch(web + '/patient-api/appointments', { headers: { authorization: 'Bearer ' + accessToken } });
+  assert.equal(stale.status, 403);
+});
+
 test('committed OpenAPI matches the shared contract', async () => {
   const raw = await readFile(new URL('../docs/openapi.json', import.meta.url), 'utf8');
   assert.deepEqual(JSON.parse(raw), makeOpenApi());

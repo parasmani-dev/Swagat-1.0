@@ -25,7 +25,9 @@ function validateSchema(spec, schema, value, path = '$') {
   if (Object.hasOwn(schema, 'const')) assert.deepEqual(value, schema.const, path);
   if (schema.enum) assert.ok(schema.enum.includes(value), `${path}: enum mismatch`);
   const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-  if (schema.type) assert.ok([schema.type].flat().includes(kind), `${path}: expected ${schema.type}, got ${kind}`);
+  const types = [schema.type].flat();
+  if (schema.type) assert.ok(types.includes(kind) || (types.includes('integer') && Number.isInteger(value)),
+    `${path}: expected ${schema.type}, got ${kind}`);
   if (kind === 'object') {
     for (const key of schema.required ?? []) assert.ok(Object.hasOwn(value, key), `${path}.${key} missing`);
     for (const [key, item] of Object.entries(value)) {

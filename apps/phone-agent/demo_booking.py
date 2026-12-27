@@ -1,0 +1,186 @@
+"""Synthetic General Medicine booking for the local Exotel handset demo."""
+
+import json
+import subprocess
+from datetime import datetime
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+
+START = ("book an appointment", "book appointment", "appointment")
+COMMANDS = (*START, "first", "second", "yes", "no", "repeat", "cancel")
+
+
+def speak(prompt):
+    # Pass the prompt through stdin, never interpolate it into PowerShell.
+    script = """
+    $ErrorActionPreference = 'Stop'
+    Add-Type -AssemblyName System.Speech
+    $voice = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+    $stream = [IO.MemoryStream]::new()
+    $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
+        8000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,
+        [System.Speech.AudioFormat.AudioChannel]::Mono)
+    $voice.SetOutputToAudioStream($stream, $format)
+    $voice.Speak([Console]::In.ReadToEnd())
+    $voice.Dispose()
+    $stream.WriteTo([Console]::OpenStandardOutput())
+    """
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+        input=prompt.encode("ascii"), capture_output=True, timeout=10, check=True,
+    )
+    if not result.stdout or len(result.stdout) % 2:
+        raise ValueError("Invalid speech audio")
+    return result.stdout
+
+
+class DemoBooking:
+    def __init__(self, port, caller_patient_id=None):
+        self.port = port
+        self.offered = []
+        self.department = None
+        self.awaiting_doctor = False
+        self.doctor = None
+        self.day = None
+        self.caller_patient_id = caller_patient_id
+        self.base = f"http://127.0.0.1:{port}/v1/"
+        self.headers = {"Content-Type": "application/json"}
+        self.prompt = ""
+        self.selected = None
+        self.cancellation = None
+        self.cancel_choices = []
+        self.confirm_cancellation = False
+        self.diagnostic = None
+        self.finished = False
+
+    def request(self, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        with urlopen(Request(self.base + path, data, self.headers), timeout=4) as response:
+            return json.load(response)
+
+    def department_prompt(self):
+        self.awaiting_doctor = True
+        departments = self.request("directory/departments")
+        return "We have " + ", ".join(d["name"] for d in departments) + ". Which department would you like?"
+
+    def offer(self):
+        self.selected = None
+        self.slots = self.request("slots?doctorId=DR001")[:2]
+        if not self.slots:
+            self.finished = True
+            return "No appointments are available. Say I need help to speak to someone."
+        self.times = [
+            datetime.fromisoformat(slot["startsAt"]).strftime("%B %d, %Y at %I:%M %p")
+            for slot in self.slots
+        ]
+        first = f"General Medicine with Doctor Ananya Vardhan. First, {self.times[0]}."
+        if len(self.times) == 1:
+            return first + " Say first to choose this time."
+        return f"{first} Second, {self.times[1]}. Say first or second."
+
+    def respond(self, phrase):
+        if self.finished:
+            return self.prompt if phrase == "repeat" else ""
+        if not self.prompt:
+            if phrase not in START:
+                return ""
+            self.verify()
+            self.prompt = self.offer()
+        elif phrase == "cancel":
+            self.finished = True
+            self.prompt = "No appointment was booked."
+        elif self.selected is None and phrase in ("first", "second"):
+            index = int(phrase == "second")
+            if index < len(self.slots):
+                self.selected = self.slots[index]["slotId"]
+                self.prompt = (
+                    f"Book General Medicine with Doctor Ananya Vardhan on {self.times[index]} India time? "
+                    "Say yes to book or no to choose again."
+                )
+        elif self.selected is not None and phrase == "no":
+            self.prompt = self.offer()
+        elif self.selected is not None and phrase == "yes":
+            self.prompt = self.book()
+        return self.prompt
+
+    def verify(self):
+        if "Authorization" in self.headers:
+            return
+        if self.caller_patient_id:
+            request = Request(self.base.replace("/v1/", "/internal/demo-caller-session"),
+                              json.dumps({"patientId": self.caller_patient_id}).encode(),
+                              {"Authorization": "Bearer mock-service", "Content-Type": "application/json"})
+            with urlopen(request, timeout=4) as response:
+                session = json.load(response)
+            if session["patientId"] != self.caller_patient_id:
+                raise ValueError("Wrong demo patient")
+            self.headers["Authorization"] = "Bearer " + session["accessToken"]
+            return
+        challenge = self.request("verification/challenges", {"patientId": "100001"})
+        session = self.request("verification/confirm", {
+            "challengeId": challenge["challengeId"], "code": "123456",
+        })
+        self.headers["Authorization"] = "Bearer " + session["accessToken"]
+
+    def confirm(self):
+        self.verify()
+        if self.diagnostic:
+            path, body, message = self.diagnostic
+            self.headers["Idempotency-Key"] = str(uuid4())
+            try:
+                result = self.request(path, body)
+            except HTTPError as error:
+                error.close()
+                self.finished = False
+                self.diagnostic = None
+                return "I could not confirm that time. Please ask for fresh options."
+            if result["review"]["status"] == "CONFIRMED" and result["scan"]["status"] == "CONFIRMED":
+                self.prompt = message
+            else:
+                self.prompt = "I could not confirm the visit. Please check with reception."
+            return self.prompt
+        if self.cancellation:
+            appointment = self.cancellation
+            self.headers["Idempotency-Key"] = str(uuid4())
+            try:
+                result = self.request("appointments/" + appointment["appointmentId"] + "/cancel", {
+                    "confirmedByPatient": True, "expectedSlotId": appointment["slotId"],
+                })
+            except HTTPError as error:
+                error.close()
+                self.prompt = "I could not confirm the cancellation. Please check your appointments."
+                return self.prompt
+            if result["status"] == "CANCELLED" and result["appointmentId"] == appointment["appointmentId"]:
+                self.prompt = "Your appointment has been cancelled."
+            else:
+                self.prompt = "I could not confirm the cancellation. Please check your appointments."
+            return self.prompt
+        self.prompt = self.book(refresh=False)
+        return self.prompt
+
+    def book(self, refresh=True):
+        self.headers["Idempotency-Key"] = str(uuid4())
+        body = {"slotId": self.selected, "confirmedByPatient": True}
+        for attempt in range(2):
+            try:
+                result = self.request("appointments", body)
+            except HTTPError as error:
+                with error:
+                    unavailable = error.code == 409 and json.load(error).get("code") == "SLOT_UNAVAILABLE"
+                if unavailable:
+                    if not refresh:
+                        self.finished = False
+                        self.selected = None
+                        return "That slot is no longer available. Please choose another time."
+                    return "That time is no longer available. " + self.offer()
+                raise
+            except OSError:
+                if attempt:
+                    raise
+                continue
+            self.finished = True
+            if result["status"] == "CONFIRMED" and result["slotId"] == self.selected:
+                return "Your appointment is booked."
+            return "I could not confirm the booking. Please ask for help."
