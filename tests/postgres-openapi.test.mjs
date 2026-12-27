@@ -69,7 +69,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     validateSchema(spec, schema, response.data, operation.operationId);
     responses++;
   }
-  async function invoke(name, { params = {}, query = {}, body, token, key, expected } = {}) {
+  async function invoke(name, { params = {}, query = {}, body, token, key, voiceCall, expected } = {}) {
     const { path, method, operation } = operations.get(name);
     const url = path.replace(/\{(\w+)\}/g, (_, name) => encodeURIComponent(params[name]));
     const queryString = new URLSearchParams(query).toString();
@@ -78,12 +78,12 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
     expected ??= success;
     if (expected === success) {
       for (const parameter of operation.parameters) {
-        const value = parameter.in === 'path' ? params[parameter.name] : parameter.in === 'query' ? query[parameter.name] : key;
+        const value = parameter.in === 'path' ? params[parameter.name] : parameter.in === 'query' ? query[parameter.name] : parameter.name === 'X-Swagat-Voice-Call' ? voiceCall : key;
         if (parameter.required || value !== undefined) validateSchema(spec, parameter.schema, value, `${name}.${parameter.name}`);
       }
       if (operation.requestBody) validateSchema(spec, operation.requestBody.content['application/json'].schema, body, `${name}.request`);
     }
-    const input = { method, body, token, key };
+    const input = { method, body, token, key, voiceCall };
     const response = await request(endpoint, input);
     validateResponse(operation, response, expected);
     if (expected === success && !successful.has(name)) {
@@ -115,9 +115,13 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   const two = await verify('100002');
   await invoke('setVoicePin', {token: reception, body: {patientId: '100001', pin: '817426'}});
   const voice = await invoke('openVoiceCall', {token: service});
-  await invoke('verifyVoicePin', {token: service, body: {...voice, patientId: '100001', pin: '817426'}});
+  const verified = await invoke('verifyVoicePin', {token: service, body: {...voice, patientId: '100001', pin: '817426'}});
+  const scoped = {token: verified.accessToken, voiceCall: voice.callId};
+  await invoke('saveVoiceMemory', {...scoped, body: {stage: 'date', time: '09:30'}});
+  assert.deepEqual(await invoke('readVoiceMemory', scoped), {stage: 'date', time: '09:30'});
   await invoke('closeVoiceCall', {token: service, body: voice});
   await invoke('listDepartments');
+  await invoke('listLocations');
   await invoke('getEmergencyDirectory');
   await invoke('listDoctors', { query: { departmentId: 'general' } });
   await invoke('listSlots', { query: { doctorId: 'DR001' } });

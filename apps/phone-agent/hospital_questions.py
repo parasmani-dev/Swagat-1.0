@@ -106,8 +106,9 @@ class HospitalQuestions:
         except ValueError:
             self.pending_availability = {'doctorId': decision.get('doctorId'), 'departmentId': decision.get('departmentId')}
             return localized(lang, 'Which date should I check?', 'किस तारीख को देखूँ?', 'Kaunsi date check karun?')
-        doctors = await call.api.request('/directory/doctors')
-        departments = await call.api.request('/directory/departments')
+        doctor_record = decision.get('doctorRecord')
+        doctors = [doctor_record] if doctor_record else await call.api.request('/directory/doctors')
+        departments = [] if doctor_record else await call.api.request('/directory/departments')
         department = department_for(text, departments)
         if not department and decision.get('departmentId'):
             department = next((d for d in departments if d['departmentId'] == decision['departmentId']), None)
@@ -124,7 +125,7 @@ class HospitalQuestions:
             doctors = [d for d in doctors if d['doctorId'] == doctor_id]
         if not doctors:
             return localized(lang, 'Which doctor do you mean?', 'कौन से डॉक्टर?', 'Kaun se doctor?')
-        slots = await call.api.request('/slots')
+        slots = await call.api.request('/slots?doctorId=' + doctor_id if doctor_record else '/slots')
         start, end = (0, 24)
         if re.search(r'\bmorning\b|subah|सुबह', text, re.I):
             end = 12
@@ -133,7 +134,11 @@ class HospitalQuestions:
         elif re.search(r'evening|shaam|शाम', text, re.I):
             start = 17
         clocks = re.findall(r'\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b', text, re.I)
-        clock = requested_time(clocks[0]) if len(clocks) == 1 else None
+        clock_text = decision.get('clockText')
+        if clock_text:
+            clocks = [clock_text]
+        day_times = [s['startsAt'][11:16] for s in slots if s['startsAt'][:10] == day]
+        clock = requested_time(clocks[0], day_times) if len(clocks) == 1 else None
         if clocks and not clock:
             return localized(lang, 'Which time should I check?', 'कौन सा समय देखूँ?', 'Kaunsa time check karun?')
         self.department = department
@@ -145,6 +150,18 @@ class HospitalQuestions:
                 times.setdefault(slot['doctorId'], set()).add(starts[11:16])
         matching = [d for d in doctors if d['doctorId'] in times]
         names = [d['name'] for d in matching]
+        if doctor_record:
+            name = doctor_record['name']
+            clock_label = f' at {clock} IST' if clock else ''
+            hindi_clock = f' {clock} IST पर' if clock else ''
+            if not names:
+                return localized(lang, f'{name} has no opening on {day}{clock_label}.',
+                                 f'{name} के लिए {day} को{hindi_clock} कोई समय उपलब्ध नहीं है।',
+                                 f'{name} ka {day} ko{clock_label} koi slot nahi hai.')
+            openings = ', '.join(sorted(times[doctor_id])[:3])
+            return localized(lang, f'{name} is available on {day} at {openings} IST.',
+                             f'{name} {day} को {openings} IST पर उपलब्ध हैं।',
+                             f'{name} {day} ko {openings} IST par available hain.')
         self.required = [day, *names[:5]]
         if not names:
             return localized(lang, f'I found no matching openings on {day}.',

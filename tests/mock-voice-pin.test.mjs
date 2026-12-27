@@ -37,11 +37,17 @@ test('local synthetic voice PINs require separate credentials and stay call-scop
       authorization: `Bearer ${verified.data.accessToken}`, 'X-Swagat-Voice-Call': opened.data.callId,
     } });
     assert.equal(scoped.status, 200);
+    const headers = {authorization: `Bearer ${verified.data.accessToken}`, 'X-Swagat-Voice-Call': opened.data.callId,
+      'content-type':'application/json'};
+    const summary = {stage:'date', doctorId:activeFixture.doctors[0].doctorId};
+    assert.equal((await fetch(base + '/voice/memory', {method:'POST', headers, body:JSON.stringify(summary)})).status, 200);
+    assert.deepEqual(await (await fetch(base + '/voice/memory', {headers})).json(), summary);
     assert.equal((await post('/voice/end', 'local-demo-service-token', { callId: opened.data.callId })).status, 200);
     const ended = await fetch(base + '/appointments', { headers: {
       authorization: `Bearer ${verified.data.accessToken}`, 'X-Swagat-Voice-Call': opened.data.callId,
     } });
     assert.equal(ended.status, 403);
+    assert.equal((await fetch(base + '/voice/memory', {headers})).status, 403);
   });
 });
 

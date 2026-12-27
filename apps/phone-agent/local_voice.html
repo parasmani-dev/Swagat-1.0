@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Swagat | Local Voice Test</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef3f1;color:#163d38;font:16px/1.55 system-ui,sans-serif}main{max-width:660px;margin:8vh auto;padding:24px}.brand{font-weight:750;color:#176b5d;letter-spacing:.02em}h1{font-size:clamp(2rem,6vw,3.2rem);line-height:1.05;margin:26px 0 10px}p{color:#526861}.panel{background:white;padding:24px;border:1px solid #d6e2dd;border-radius:18px;margin:24px 0}.status{font-weight:650;color:#176b5d}button{border:none;background:#176b5d;color:white;padding:13px 18px;font:inherit;font-weight:650;border-radius:10px;cursor:pointer}button.secondary{background:#edf3ef;color:#17483e}button:disabled{opacity:.45;cursor:default}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}#reply{min-height:64px;white-space:pre-wrap}small{color:#526861}#error{color:#a12c30}
-</style></head><body><main><div class="brand">Swagat / Voice agent</div><h1>Test a conversation</h1><p>Use your microphone and speakers to talk to the local hospital assistant. Synthetic patient data only.</p><div class="panel"><div class="status" id="status" role="status">Ready to start</div><p id="reply" aria-live="polite">Start a call to hear the greeting.</p><p id="error" role="alert"></p><small id="flow-state" aria-live="polite"></small><div id="transcript-panel" hidden><h2 style="font-size:1rem;margin:16px 0 4px">Recognized speech</h2><p id="transcript" aria-live="polite" style="margin:0 0 12px;white-space:pre-wrap"></p></div><div id="mic" hidden><label for="level">Microphone level</label><meter id="level" min="0" max="1" value="0" style="width:100%"></meter><small id="recording-info">Ready</small></div><form id="pin-form" hidden><label for="private-pin">Six-digit private PIN</label> <input id="private-pin" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="6" pattern="[0-9]{6}" required> <button type="submit">Verify PIN</button></form><div class="actions"><button id="start">Start call</button><button id="stop" class="secondary" disabled>End call</button></div></div><small>For a booking test, use a reception-enrolled synthetic patient ID (200001 to 200006). Speak naturally after starting the call. A short pause sends your turn automatically. You can interrupt the assistant by speaking. Staff requests create local cases; this interface cannot dial a nurse.</small></main>
+</style></head><body><main><div class="brand">Swagat / Voice agent</div><h1>Test a conversation</h1><p>Use your microphone and speakers to talk to the local hospital assistant. Synthetic patient data only.</p><div class="panel"><div class="status" id="status" role="status">Ready to start</div><p id="reply" aria-live="polite">Start a call to hear the greeting.</p><p id="error" role="alert"></p><small id="flow-state" aria-live="polite"></small><div id="transcript-panel" hidden><h2 style="font-size:1rem;margin:16px 0 4px">Recognized speech</h2><p id="transcript" aria-live="polite" style="margin:0 0 12px;white-space:pre-wrap"></p></div><div id="mic" hidden><label for="level">Microphone level</label><meter id="level" min="0" max="1" value="0" style="width:100%"></meter></div><form id="pin-form" hidden><label for="private-pin">Six-digit private PIN</label> <input id="private-pin" type="password" inputmode="numeric" autocomplete="off" minlength="6" maxlength="6" pattern="[0-9]{6}" required> <button type="submit">Verify PIN</button></form><div class="actions"><button id="start">Start call</button><button id="stop" class="secondary" disabled>End call</button></div></div><small>For a booking test, use a reception-enrolled synthetic patient ID (200001 to 200006). Speak naturally after starting the call. A short pause sends your turn automatically. You can interrupt the assistant by speaking. Staff requests create local cases; this interface cannot dial a nurse.</small></main>
 <script>
 const start = document.querySelector('#start');
 const stop = document.querySelector('#stop');
@@ -12,7 +12,6 @@ const reply = document.querySelector('#reply');
 const error = document.querySelector('#error');
 const mic = document.querySelector('#mic');
 const meter = document.querySelector('#level');
-const recordingInfo = document.querySelector('#recording-info');
 const pinForm = document.querySelector('#pin-form');
 const pinInput = document.querySelector('#private-pin');
 let pinRequired = false;
@@ -41,9 +40,12 @@ let speaking = false;
 let noiseFloor = 0.003, calibration = [], levels = [];
 const minSpeechLevel = 0.005;
 const endPauseMs = 2200;
+const quickPauseMs = 1300;
+let voicedMs = 0;
 function show(value) { status.textContent = value; }
 function resetRecording() {
     chunks = []; preRoll = []; sampleCount = 0; loudMs = 0; quietMs = 0; speaking = false;
+    voicedMs = 0;
 }
 function stopPlayback() {
     if (!playback) return;
@@ -85,12 +87,12 @@ function play(message) {
 }
 function sendTurn() {
     if (!sampleCount || busy || ws.readyState !== 1) { resetRecording(); return; }
-    const duration = sampleCount / context.sampleRate;
     const samples = new Float32Array(sampleCount);
     let offset = 0;
     for (const chunk of chunks) { samples.set(chunk, offset); offset += chunk.length; }
     const ratio = context.sampleRate / 16000;
-    const pcm = new Int16Array(Math.min(320000, Math.floor(samples.length / ratio)));
+    const trailing = Math.max(0, quietMs - 350) * context.sampleRate / 1000;
+    const pcm = new Int16Array(Math.min(320000, Math.floor((samples.length - trailing) / ratio)));
     for (let i = 0; i < pcm.length; i++) {
         const from = Math.floor(i * ratio), to = Math.max(from + 1, Math.floor((i + 1) * ratio));
         let sum = 0, count = 0;
@@ -98,7 +100,6 @@ function sendTurn() {
         pcm[i] = Math.round(Math.max(-1, Math.min(1, sum / count)) * 32767);
     }
     resetRecording(); busy = true; show('Processing your speech');
-    recordingInfo.textContent = duration.toFixed(1) + ' seconds sent';
     error.textContent = ''; ws.send(pcm.buffer);
 }
 function receiveSamples(samples) {
@@ -136,14 +137,15 @@ function receiveSamples(samples) {
             stopPlayback(); ws.send(JSON.stringify({type:'interrupt'}));
         }
         speaking = true; chunks = preRoll; sampleCount = buffered; preRoll = [];
-        quietMs = 0; loudMs = 0; show('Listening to you');
+        voicedMs = loudMs; quietMs = 0; loudMs = 0; show('Listening to you');
         return;
     }
     chunks.push(samples); sampleCount += samples.length;
+    if (loud) voicedMs += duration;
     loudMs = loud ? loudMs + duration : 0;
     quietMs = loudMs >= 60 ? 0 : quietMs + duration;
-    recordingInfo.textContent = (sampleCount / context.sampleRate).toFixed(1) + ' seconds recorded';
-    if (quietMs >= endPauseMs || sampleCount >= context.sampleRate * 19.8) sendTurn();
+    const pause = voicedMs >= 1400 ? quickPauseMs : endPauseMs;
+    if (quietMs >= pause || sampleCount >= context.sampleRate * 19.8) sendTurn();
 }
 start.onclick = async () => {
     start.disabled = true; error.textContent = '';
@@ -165,7 +167,7 @@ start.onclick = async () => {
             source.connect(processor); processor.connect(mute);
             processor.onaudioprocess = event => receiveSamples(new Float32Array(event.inputBuffer.getChannelData(0)));
         }
-        mic.hidden = false; recordingInfo.textContent = 'Speak after the greeting';
+        mic.hidden = false;
         ws = new WebSocket('ws://' + location.host + '/conversation');
         ws.onopen = () => { started = true; busy = true; stop.disabled = false; show('Starting conversation'); };
         ws.onmessage = event => {

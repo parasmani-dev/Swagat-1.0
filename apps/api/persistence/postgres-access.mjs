@@ -27,12 +27,26 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
         const { rows } = typeof callId === 'string'
           ? await pool.query('SELECT patient_id FROM swagat_voice_calls WHERE token_hash = $1 AND call_id = $2 AND expires_at > now()', [hashToken(token), callId])
           : await pool.query('SELECT patient_id FROM swagat_sessions WHERE token_hash = $1 AND expires_at > now()', [hashToken(token)]);
-        if (rows.length) return { id: rows[0].patient_id, role };
+        if (rows.length) return { id: rows[0].patient_id, role, voiceCall: callId };
       } else if (role !== 'service') {
         const { rows } = await pool.query('SELECT staff_id, role FROM swagat_staff WHERE token_hash = $1 AND enabled', [hashToken(token)]);
         if (rows.length && (role === 'staff' || role === rows[0].role)) return { id: rows[0].staff_id, role: rows[0].role };
       }
       reject(403, 'FORBIDDEN', 'This token cannot perform the action.');
+    },
+    async readVoiceMemory({ actor }) {
+      const { rows } = await pool.query('SELECT summary FROM swagat_voice_memory WHERE patient_id=$1 AND expires_at>now()', [actor.id]);
+      return rows[0]?.summary ?? {};
+    },
+    async saveVoiceMemory({ actor, body }) {
+      await pool.query('DELETE FROM swagat_voice_memory WHERE expires_at <= now()');
+      await pool.query(`INSERT INTO swagat_voice_memory AS m (patient_id, summary, expires_at)
+        VALUES ($1, $2::jsonb, now() + interval '30 days')
+        ON CONFLICT (patient_id) DO UPDATE SET
+          summary = CASE WHEN EXCLUDED.summary ? 'bookedSlot' THEN EXCLUDED.summary
+            ELSE (m.summary - 'stage' - 'doctorId' - 'day' - 'time' - 'departmentId') || EXCLUDED.summary END,
+          expires_at = EXCLUDED.expires_at`, [actor.id, body]);
+      return {ok: true};
     },
     async startVerification({ body }) {
       const db = await pool.connect();

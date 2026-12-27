@@ -25,11 +25,19 @@ class FakeApi:
     def __init__(self):
         self.calls = []
         self.failures = []
+        self.voice_memory = {}
         self.doctors = [{'doctorId': 'D1', 'name': 'Dr. Test', 'departmentId': 'general'}]
         self.slots = [{'slotId': 'S1', 'doctorId': 'D1', 'startsAt': '2030-01-15T09:00:00+05:30'}, {'slotId': 'S2', 'doctorId': 'D1', 'startsAt': '2030-01-15T09:30:00+05:30'}]
 
     async def request(self, path, **kwargs):
         self.calls.append((path, kwargs))
+        if path == '/voice/memory':
+            assert kwargs['voice_call'] == 'fake-context' and kwargs['token'] == 'secret-token'
+            if kwargs.get('body'):
+                self.voice_memory = {**{k: v for k, v in self.voice_memory.items() if k in {'bookedSlot', 'reviewSlot'}},
+                                     **kwargs['body']}
+                return {'ok': True}
+            return dict(self.voice_memory)
         if path == '/voice/calls':
             return {'callId': 'fake-context'}
         if path == '/voice/end':
@@ -336,7 +344,7 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         await self.turn('appointment', 'book')
         await self.call.handle('999999')
         self.assertEqual(self.call.state, 'pin')
-        self.assertIn('Verification failed', await self.call.verify_private_pin('875314'))
+        self.assertIn('could not verify that PIN', await self.call.verify_private_pin('875314'))
         self.assertIsNone(self.call.token)
         self.assertEqual(self.cases, [])
         self.assertEqual(len(self.model.calls), 1)

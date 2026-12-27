@@ -13,7 +13,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'apps' / 'phone-agent'))
-from local_voice import create_app, safe_error, diagnostic_transcript, local_calendar_date, local_date_reply
+from local_voice import create_app, safe_error, diagnostic_transcript, local_calendar_date, local_date_reply, HOSPITAL_TIME, named_availability_reply
 from openai_voice import OpenAIConversation, OpenAIConversationError
 from conversation import ApiError, Conversation
 from hospital_questions import HospitalQuestions
@@ -22,8 +22,242 @@ from types import SimpleNamespace
 import json
 from grounded_answers import GroundedAnswers
 from conversation_test import FakeApi, ScriptedModel
+from local_voice import previous_appointment, same_call_booking_detail
 
 PCM = b'\x01\x00' * 80
+
+
+class BookingContextTests(unittest.TestCase):
+    def test_model_can_request_verified_recall_without_receiving_the_record(self):
+        from local_voice import BrowserQuestions, LocalDateModel
+
+        async def check():
+            choice = SimpleNamespace(function=SimpleNamespace(arguments=json.dumps(
+                {'action': 'recall_doctor', 'language': 'en'})))
+            create = AsyncMock(return_value=SimpleNamespace(choices=[
+                SimpleNamespace(message=SimpleNamespace(tool_calls=[choice]))]))
+            client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+            questions = BrowserQuestions(None)
+            questions.focus = 'appointment_history'
+            model = LocalDateModel(OpenAIConversation(client, 'fake'), questions)
+            model.recent_turns.append({'caller': 'earlier question', 'assistant': 'public reply'})
+            api = FakeApi()
+            api.request = AsyncMock(side_effect=[[{'slot': api.slots[0], 'status': 'CONFIRMED'}], api.doctors])
+            call = Conversation(api, model, 'test', AsyncMock(), questions=questions)
+            model.conversation = call
+            call.state, call.token, call.voice_call = 'done', 'secret-token', 'private-call'
+            call.last_confirmed_slot_ids = ('S1',)
+            self.assertEqual(await call.handle('Whom should I meet then?'), 'Dr. Test.')
+            args = create.await_args.kwargs
+            self.assertIn('recall_doctor', str(args['tools']))
+            self.assertNotIn('earlier question', args['messages'][0]['content'])
+            context = json.loads(args['messages'][1]['content'])['context']
+            self.assertTrue(context['confirmed_this_call'])
+            self.assertEqual(context['focus'], 'appointment_history')
+            for secret in ('secret-token', 'private-call', 'Dr. Test', 'S1'):
+                self.assertNotIn(secret, str(args))
+        asyncio.run(check())
+
+    def test_verified_booking_memory_across_topics_and_new_proposal(self):
+        class Records(FakeApi):
+            def __init__(self):
+                super().__init__()
+                self.writes = []
+                self.reads = 0
+
+            async def request(self, path, **kwargs):
+                if path == '/appointments':
+                    assert kwargs['token'] == 'secret-token' and kwargs['voice_call'] == 'fake-context'
+                    if 'body' in kwargs:
+                        self.writes.append(kwargs['body']['slotId'])
+                    else:
+                        self.reads += 1
+                        return [{'status': 'CONFIRMED', 'slot': slot} for slot in self.slots]
+                return await super().request(path, **kwargs)
+
+        api, model = Records(), ScriptedModel()
+        speech = ScriptedSpeech(model)
+        with TestClient(create_app(model, speech, api)) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                def turn(text, action='clarify', **fields):
+                    speech.turns = iter([(text, dict(action=action, **fields))])
+                    ws.send_bytes(PCM)
+                    self.assertEqual(ws.receive_json()['type'], 'transcript')
+                    result = receive_turn(ws)
+                    self.assertEqual(result['type'], 'reply', result)
+                    ws.send_json({'type': 'played', 'generation': result['generation']})
+                    return result['text']
+
+                turn('book', 'book')
+                turn('100001')
+                turn('Doctor Test', 'doctor', doctorId='D1')
+                turn('earliest')
+                turn('first')
+                turn('yes')
+                self.assertEqual(api.writes, ['S1'])
+                self.assertEqual(turn('मेरी appointment किस doctor के लिए book हुई है?', 'info_doctors'), 'Dr. Test.')
+                self.assertEqual(turn('और कितने बजे?'), '09:00 AM IST.')
+                self.assertEqual(turn('And date please?'), '15 January 2030.')
+                turn('How many doctors in General Medicine?', 'info_count')
+                reads = api.reads
+                turn('What time?', 'info_hours')
+                self.assertEqual(api.reads, reads)
+                self.assertEqual(turn('Who was I supposed to meet again?', 'recall_doctor'), 'Dr. Test.')
+                turn('Book another appointment', 'book')
+                turn('Doctor Test', 'doctor', doctorId='D1')
+                public = turn('Which departments do you have?', 'info_departments')
+                self.assertEqual(turn('Say that again'), public)
+                self.assertIn('Dr. Test', turn('Where were we?'))
+                turn('earliest')
+                self.assertIn('9:30', turn('second'))
+                self.assertEqual(turn('What time was my appointment booked for?'), '09:00 AM IST.')
+                turn('yes', 'confirm')
+                self.assertEqual(api.writes, ['S1'])
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                reads = api.reads
+                self.assertIn('patient ID', turn('Who am I meeting?', 'recall_doctor'))
+                self.assertEqual(api.reads, reads)
+                self.assertEqual(turn('100001'), 'Dr. Test.')
+                self.assertEqual(turn('And time?'), '09:00 AM IST.')
+                self.assertIn('previous call booking', turn('Repeat'))
+
+    def test_same_time_tomorrow_keeps_the_doctor_and_requires_new_confirmation(self):
+        api, model = FakeApi(), ScriptedModel()
+        api.slots.append({'slotId': 'T1', 'doctorId': 'D1', 'startsAt': '2030-01-15T09:00:00+05:30'})
+        api.slots[0] = {**api.slots[0], 'startsAt': '2030-01-14T09:00:00+05:30'}
+        speech = ScriptedSpeech(model)
+        speech.turns = iter([
+            ('book', {'action': 'book'}), ('100001', {}),
+            ('Doctor Test', {'action': 'doctor', 'doctorId': 'D1'}),
+            *[(line, {'action': 'clarify'}) for line in ('Today', 'First slot', 'Same time tomorrow')],
+        ])
+        app = create_app(model, speech, api, clock=lambda: datetime(2030, 1, 14, tzinfo=HOSPITAL_TIME))
+        with TestClient(app) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                for _ in range(6):
+                    ws.send_bytes(PCM)
+                    ws.receive_json()
+                    result = receive_turn(ws)
+        self.assertEqual(result['state'], 'confirm')
+        self.assertIn('Dr. Test, 15 January 2030, 9:00 AM', result['text'])
+        self.assertFalse(any(path == '/appointments' for path, _ in api.calls))
+
+    def test_same_call_booking_takes_precedence_over_later_scheduled_record(self):
+        async def check():
+            api = FakeApi()
+            async def request(path, **kwargs):
+                if path == '/appointments':
+                    self.assertEqual(kwargs, {'token': 'verified', 'voice_call': 'call-context'})
+                    return [{'status': 'CONFIRMED', 'slot': slot} for slot in api.slots]
+                return await FakeApi.request(api, path, **kwargs)
+            api.request = request
+            call = Conversation(api, ScriptedModel(), 'test', AsyncMock())
+            call.token, call.voice_call = 'verified', 'call-context'
+            call.last_confirmed_slot_ids = (api.slots[0]['slotId'],)
+            reply = await previous_appointment(call, api)
+            self.assertIn('You booked on this call', reply)
+            self.assertIn('09:00 AM', reply)
+            self.assertNotIn('09:30 AM', reply)
+            detail = same_call_booking_detail('What time again?')
+            self.assertEqual(await previous_appointment(call, api, detail=detail), '09:00 AM IST.')
+            self.assertEqual(same_call_booking_detail('कितने बजे?'), 'time')
+            self.assertEqual(same_call_booking_detail('Which doctor was that?'), 'doctor')
+            self.assertEqual(same_call_booking_detail('For which doctor I have booked?'), 'doctor')
+            self.assertEqual(same_call_booking_detail('भूल गया फिर से। मेरे appointment किस doctor से हुई है?'), 'doctor')
+            self.assertEqual(same_call_booking_detail('मेरी appointment किस doctor के लिए book हुई है?'), 'doctor')
+            self.assertEqual(same_call_booking_detail('मेरी अपॉइंटमेंट किस तारीख की है?'), 'date')
+            self.assertIsNone(same_call_booking_detail('What time does reception open?'))
+            self.assertIsNone(same_call_booking_detail('Which doctor should I book an appointment with?'))
+            self.assertIsNone(same_call_booking_detail('Can you book my appointment with Dr Test?'))
+            call.last_confirmed_slot_ids = ('missing',)
+            self.assertIn('couldn’t verify', await previous_appointment(call, api, detail='time'))
+        asyncio.run(check())
+
+    def test_short_handoff_acknowledges_an_open_case(self):
+        class QueueApi(FakeApi):
+            async def request(self, path, **kwargs):
+                if path == '/escalations':
+                    self.calls.append((path, kwargs))
+                    return {'status': 'OPEN'}
+                return await super().request(path, **kwargs)
+
+        for action, phrase, priority, expected in [
+            ('staff', 'Speak to staff', 'ROUTINE', 'Of course. I’ve asked our staff to help.'),
+            ('urgent', 'Emergency', 'EMERGENCY', 'I’ve asked our staff to help right away.'),
+        ]:
+            with self.subTest(action=action):
+                api, model = QueueApi(), ScriptedModel()
+                speech = ScriptedSpeech(model)
+                speech.turns = iter([(phrase, {'action': action})])
+                with TestClient(create_app(model, speech, api)) as client:
+                    with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                        ws.receive_json()
+                        ws.send_bytes(PCM)
+                        ws.receive_json()
+                        response = receive_turn(ws)
+                self.assertEqual(response['text'], expected)
+                self.assertEqual(response['state'], 'handoff')
+                self.assertEqual([args['body']['priority'] for path, args in api.calls
+                                  if path == '/escalations'], [priority])
+
+    def test_named_doctor_availability_checks_exact_time_and_weekday(self):
+        async def check():
+            api = FakeApi()
+            api.doctors = [{'doctorId': 'D1', 'name': 'Dr. Ananya Sharma', 'departmentId': 'general'}]
+            call = Conversation(api, ScriptedModel(), 'test', AsyncMock(), questions=HospitalQuestions())
+            call.state, call.selected_date = 'slots', '2030-01-15'
+            today = date(2030, 1, 14)
+            unavailable = await named_availability_reply('Dr. Ananya सुबह 10:00 बजे हैं क्या?', call, api, today)
+            self.assertIn('10:00 IST', unavailable)
+            self.assertIn('कोई समय उपलब्ध नहीं', unavailable)
+            available = await named_availability_reply('Dr. Ananya मंगलवार को है क्या?', call, api, today)
+            self.assertIn('Dr. Ananya Sharma', available)
+            self.assertIn('09:00', available)
+            followup = await named_availability_reply('What about 9?', call, api, today)
+            self.assertIn('Dr. Ananya Sharma', followup)
+            self.assertIn('09:00', followup)
+            afternoon = await named_availability_reply('What about in the afternoon?', call, api, today)
+            self.assertIn('कोई समय उपलब्ध नहीं', afternoon)
+            self.assertEqual(call.state, 'slots')
+        asyncio.run(check())
+
+    def test_weekday_time_and_booking_date_keep_the_selected_doctor(self):
+        for requests in [
+            ['मंगलवार सुबह 9:00 बजे।'],
+            ['Next Tuesday.', '9 AM'],
+            ['Tomorrow.', 'nine'],
+            ['Tuesday.', 'पहला'],
+            ['14 January 2030.', 'नहीं, 15 January, 2030.', 'पहला'],
+            ['15 January 2030.', 'पहला', 'नहीं, 9:30 AM.'],
+            ['परसों की।', '9 AM'],
+            ['Dr. Test at 9 AM.', 'Next Tuesday.'],
+            ['Can you book my appointment at 9:00?', 'No no, can you book on 15th January, 2030?'],
+        ]:
+            with self.subTest(requests=requests):
+                api, model = FakeApi(), ScriptedModel()
+                speech = ScriptedSpeech(model)
+                speech.turns = iter([
+                    ('book', {'action': 'book'}), ('100001', {}),
+                    ('Doctor Test', {'action': 'doctor', 'doctorId': 'D1'}),
+                    *((request, {'action': 'clarify'}) for request in requests),
+                ])
+                today = 13 if requests[0] == 'परसों की।' else 14
+                app = create_app(model, speech, api, clock=lambda: datetime(2030, 1, today, tzinfo=HOSPITAL_TIME))
+                with TestClient(app) as client, client.websocket_connect('/conversation', headers={
+                    'origin': 'http://127.0.0.1:5003',
+                }) as ws:
+                    ws.receive_json()
+                    for _ in range(3 + len(requests)):
+                        ws.send_bytes(PCM)
+                        ws.receive_json()
+                        result = receive_turn(ws)
+                self.assertEqual(result['state'], 'confirm')
+                self.assertIn('Dr. Test', result['text'])
+                self.assertIn('9:30 AM' if '9:30' in requests[-1] else '9:00 AM', result['text'])
+                self.assertFalse(any(path == '/appointments' for path, _ in api.calls))
 
 
 class ScriptedSpeech:
@@ -272,6 +506,32 @@ class LocalVoiceTests(unittest.TestCase):
         self.assertIn('हड्डी के डॉक्टर उपलब्ध नहीं हैं', response['text'])
         self.assertEqual(response['state'], 'doctor')
         self.assertEqual(len(model.calls), 1)
+
+    def test_care_orthopedics_request_lists_its_doctors(self):
+        class CareApi(FakeApi):
+            async def request(self, path, **kwargs):
+                if path == '/directory/departments':
+                    return [{'departmentId': 'orthopedics', 'name': 'Orthopedics'}]
+                if path == '/directory/doctors?departmentId=orthopedics':
+                    return [{'doctorId': 'DOC-005', 'name': 'Dr. Vikram Rao'},
+                            {'doctorId': 'DOC-006', 'name': 'Dr. Sneha Iyer'}]
+                return await super().request(path, **kwargs)
+
+        model = ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter([
+            ('book', {'action': 'book'}), ('100001', {}),
+            ('हड्डी के doctor को।', {'action': 'clarify'}),
+        ])
+        with TestClient(create_app(model, speech, CareApi())) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                for _ in range(3):
+                    ws.send_bytes(PCM)
+                    ws.receive_json()
+                    response = receive_turn(ws)
+        self.assertEqual(response['state'], 'doctor_choice')
+        self.assertIn('Dr. Vikram Rao, Dr. Sneha Iyer', response['text'])
 
     def test_microphone_broker_and_interrupted_confirmation(self):
         api = FakeApi()

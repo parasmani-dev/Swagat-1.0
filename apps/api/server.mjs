@@ -57,6 +57,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   const voicePinFailures = new Map();
   const voiceCalls = new Map();
   const voiceTokens = new Map();
+  const voiceMemory = new Map();
   const cases = new Map();
   const caseDepartments = new Map();
   const requests = new Map();
@@ -80,7 +81,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
           reject(403, 'FORBIDDEN', 'This patient session is not valid for this call.');
         }
       }
-      return { id: sessions.get(token), role };
+      return { id: sessions.get(token), role, voiceCall: callId };
     }
     if (role === 'service' && token === serviceToken) return { id: 'service', role };
     if (role === 'pin-reception' && receptionPinToken && token === receptionPinToken && token !== serviceToken) {
@@ -156,6 +157,16 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     }
   }
   const handlers = {
+    readVoiceMemory({actor}) {
+      const saved = voiceMemory.get(actor.id);
+      return saved?.expires > clock() ? saved.summary : {};
+    },
+    saveVoiceMemory({actor, body}) {
+      const {bookedSlot, reviewSlot} = handlers.readVoiceMemory({actor});
+      const summary = body.bookedSlot ? body : {...body, bookedSlot, reviewSlot};
+      voiceMemory.set(actor.id, {summary, expires: clock() + 30 * 86400000});
+      return {ok: true};
+    },
     async setVoicePin({ body }) {
       requireVoicePinConfiguration();
       if (!patientRecords.has(body.patientId)) reject(404, 'NOT_FOUND', 'Patient unavailable.');
@@ -254,6 +265,9 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       };
     },
     listDepartments: () => departments.map(({ departmentId, name }) => ({ departmentId, name })),
+    listLocations: () => (fixture.directory ?? []).map(row => ({
+      departmentId: row.department_slug, name: row.name, floor: row.floor_label, wing: row.zone_wing,
+    })),
     listDoctors: ({ url }) => doctors.filter(doctor =>
       !url.searchParams.has('departmentId') || doctor.departmentId === url.searchParams.get('departmentId')).map(({ doctorId, departmentId, name }) => ({ doctorId, departmentId, name })),
     listSlots: ({ url }) => slots.filter(slot => available(slot.slotId) &&
@@ -372,12 +386,31 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
         const match = url.pathname.match(pattern);
         if (method !== request.method || !match) continue;
         const actor = await authenticate(request, options.auth);
+        if (options.voiceOnly && !actor.voiceCall) reject(403, 'FORBIDDEN', 'Verified voice call required.');
         const params = match.groups ?? {};
         if (params.patientId && !/^\d+$/.test(params.patientId)) reject(400, 'INVALID_INPUT', 'Patient ID must contain digits only.');
         if (options.query && url.searchParams.has(options.query) && !url.searchParams.get(options.query).trim()) reject(400, 'INVALID_INPUT', 'Query value cannot be empty.');
         const body = options.input ? await bodyFrom(request,['validateSchedule','syncSchedule'].includes(operation)?2200000:8192) : undefined;
         const problem = options.input && validateInput(options.input, body);
         if (problem) reject(400, 'INVALID_INPUT', problem);
+        if (operation === 'saveVoiceMemory') {
+          const doctor = doctors.find(d => d.doctorId === body.doctorId);
+          if ((body.doctorId && !doctor) || (body.departmentId && !departments.some(d => d.departmentId === body.departmentId)) ||
+              (doctor && body.departmentId && doctor.departmentId !== body.departmentId) ||
+              (body.reviewSlot && !body.bookedSlot) || (body.bookedSlot && body.stage !== 'done')) {
+            reject(400, 'INVALID_INPUT', 'Invalid booking context.');
+          }
+          if (body.bookedSlot) {
+            const records = await (scheduling?.listAppointments ?? handlers.listAppointments)({actor});
+            const confirmed = id => records.find(row => row.slotId === id && row.status === 'CONFIRMED');
+            const booked = confirmed(body.bookedSlot);
+            const review = confirmed(body.reviewSlot);
+            if (!booked || (body.reviewSlot && (!review || booked.kind !== 'SCAN' || review.kind !== 'REVIEW' ||
+                !booked.diagnosticOrderId || booked.diagnosticOrderId !== review.diagnosticOrderId))) {
+              reject(400, 'INVALID_INPUT', 'Invalid booking context.');
+            }
+          }
+        }
         const handler = scheduling?.[operation] ?? handlers[operation];
         if (!handler) reject(503, 'POSTGRES_REQUIRED', 'This workflow requires PostgreSQL mode.');
         const result = await handler({ request, actor, body, operation, url, params });

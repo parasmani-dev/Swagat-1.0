@@ -11,7 +11,9 @@ DEPARTMENT_TERMS = {
 }
 DEPARTMENT_TERMS['general-medicine'] = DEPARTMENT_TERMS['general']
 DEPARTMENT_TERMS.update({
-    'orthopedics': ('orthopedics', 'orthopaedics', 'orthologist', 'bone doctor', 'हड्डी के डॉक्टर', 'haddi ke doctor'),
+    'orthopedics': ('orthopedics', 'orthopaedics', 'ortho', 'orthopedic', 'orthopaedic', 'orthopedist',
+                    'orthopaedist', 'orthologist', 'bone doctor', 'bone specialist', 'हड्डी के डॉक्टर',
+                    'हड्डी का डॉक्टर', 'हड्डी के doctor', 'हड्डी का doctor', 'ऑर्थोपेडिक', 'haddi ke doctor', 'haddi ka doctor'),
     'dermatology': ('dermatology', 'dermatologist', 'skin doctor', 'त्वचा रोग', 'skin ke doctor'),
     'radiology': ('radiology', 'radiologist', 'imaging', 'scan', 'रेडियोलॉजी', 'स्कैन'),
     'emergency-doctors': ('emergency department', 'emergency doctors', 'emergency', 'इमरजेंसी', 'आपातकालीन विभाग'),

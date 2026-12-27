@@ -36,7 +36,8 @@ class SwagatApi:
             if data is not None:
                 headers['Content-Type'] = 'application/json'
             try:
-                with urlopen(Request(self.base_url + path, data=data, headers=headers), timeout=8) as response:
+                method = 'POST' if data is not None or path == '/voice/calls' else 'GET'
+                with urlopen(Request(self.base_url + path, data=data, headers=headers, method=method), timeout=8) as response:
                     return json.load(response)
             except HTTPError as error:
                 with error:
@@ -216,7 +217,8 @@ MESSAGES = {
 
 
 class Conversation:
-    def __init__(self, api, model, call_id, handoff, *, questions=None):
+    def __init__(self, api, model, call_id, handoff, *, questions=None, queued_handoff_reply=None):
+        self.queued_handoff_reply = queued_handoff_reply
         self.questions = questions
         self.api, self.model, self.call_id, self.handoff = api, model, call_id, handoff
         self.state = 'intent'
@@ -225,6 +227,9 @@ class Conversation:
         self.patient_id = None
         self.voice_call = None
         self.diagnostic_order = None
+        self.preferred_time = None
+        self.last_booking_reply = None
+        self.last_confirmed_slot_ids = ()
         self.diagnostic_pairs = {}
         self.doctors = []
         self.departments = []
@@ -264,6 +269,8 @@ class Conversation:
             self.state = 'handoff'
             self.selected = None
             if isinstance(result, dict) and result.get('status') == 'OPEN':
+                if self.queued_handoff_reply:
+                    return self.queued_handoff_reply(self.language, urgent)
                 return {'en': 'Your request is in the staff queue.', 'hi': 'आपका अनुरोध स्टाफ की कतार में दर्ज है।',
                         'hinglish': 'Aapki request staff ki queue mein darj ho gayi hai.'}[self.language]
         return self.say('urgent' if urgent else 'staff')
@@ -300,6 +307,7 @@ class Conversation:
                             'and a separate reception token. PostgreSQL mode is required for durable PINs.')
                 return self.say('failed')
             self.token = result['accessToken']
+            self.last_confirmed_slot_ids = ()
             self.patient_id = None
             self.state = 'doctor'
             return self.say('verified')
@@ -338,17 +346,39 @@ class Conversation:
                 return await self.escalate()
             return self.say('id')
         safe = text
+        explicit_confirmation = normalized(text) in AFFIRMATIVE | {
+            'yes confirm my appointment', 'yes please confirm my appointment',
+            'confirm my appointment', 'yes book my appointment',
+            'yeah', 'yep', 'जी हां', 'ji han',
+        }
+        if self.state == 'done' and explicit_confirmation and self.last_booking_reply:
+            return self.last_booking_reply
         actions = ['clarify', 'staff', 'urgent', 'medical', 'unsupported']
         actions += {'intent': ['book'], 'doctor': ['department', 'doctor'], 'doctor_choice': ['department', 'doctor'], 'date': ['date', 'department', 'doctor'], 'slots': ['date', 'slot', 'list_slots', 'doctor', 'department'], 'confirm': ['confirm', 'decline', 'slot', 'list_slots', 'doctor', 'date', 'department'], 'done': ['book'], 'id': [], 'handoff': []}.get(self.state, [])
         if self.questions:
             actions += self.questions.actions
             if self.state == 'handoff':
                 actions.append('book')
-        decision = await self.model.choose(safe, self.state, self.language, actions, self.doctors, self.offered_slots if self.state in {'slots', 'confirm'} else self.slots, departments=self.departments)
+        if self.state == 'confirm' and explicit_confirmation:
+            decision = {'action': 'confirm'}
+        else:
+            decision = await self.model.choose(safe, self.state, self.language, actions, self.doctors, self.offered_slots if self.state in {'slots', 'confirm'} else self.slots, departments=self.departments)
         language = decision.get('language')
         if language in MESSAGES:
             self.language = language
         action = decision.get('action')
+        if action == 'clarify_doctor_reference' and 'doctor' in actions:
+            self.interrupt()
+            self.selected = None
+            self.state = 'doctor_choice'
+            self.last_action = 'clarify'
+            return self.say('repeat')
+        if self.state == 'date' and action == 'preferred_time' and self.doctor_id:
+            self.preferred_time = decision['preferredTime']
+            doctor = next(d['name'] for d in self.doctors if d['doctorId'] == self.doctor_id)
+            return {'en': f'Which date should I check for {doctor} at {self.preferred_time}?',
+                    'hi': f'{doctor} के लिए {self.preferred_time} पर कौन सी तारीख देखूँ?',
+                    'hinglish': f'{doctor} ke liye {self.preferred_time} par kaunsi date check karun?'}[self.language]
         if self.questions and not self.closed:
             decision = self.questions.resolve(text, decision)
             action = decision.get('action')
@@ -370,7 +400,7 @@ class Conversation:
                 decision['departmentId'] = department['departmentId']
         if self.state in {'slots', 'confirm'} and action in {'clarify', 'slot', 'confirm', 'decline'}:
             available_on_date = [slot['startsAt'][11:16] for slot in self.slots if slot['doctorId'] == self.doctor_id and slot['startsAt'].startswith(self.selected_date or '')]
-            time = requested_time(safe, available_on_date)
+            time = requested_time(decision.get('requestedTimeText', safe), available_on_date)
             # Resolve exact clock times against all availability for the chosen
             # date. A model cannot substitute a different displayed slot.
             if time and self.selected_date and self.doctor_id:
@@ -438,6 +468,7 @@ class Conversation:
             self.selected_date = None
             self.readback_complete = False
             self.doctor_id = doctor['doctorId']
+            self.preferred_time = decision.get('preferredTime')
             self.department_id = doctor['departmentId']
             self.state = 'date'
             self.slots = await self.api.request('/slots?' + urlencode({'doctorId': self.doctor_id}))
@@ -445,7 +476,8 @@ class Conversation:
             if not self.slots:
                 return self.say('none')
             question = {'en': 'Which date would you prefer, or should I check the earliest available date?', 'hi': 'आप किस तारीख को पसंद करेंगे, या मैं सबसे जल्दी उपलब्ध तारीख देखूँ?', 'hinglish': 'Aap kaunsi date prefer karenge, ya main earliest available date check karun?'}[self.language]
-            return f"{doctor['name']}. {question}"
+            preference = f" ({self.preferred_time.rstrip('.?!')})" if self.preferred_time else ''
+            return f"{doctor['name']}{preference}. {question}"
         if action == 'date':
             date = decision.get('date')
             if (not self.doctor_id and not self.diagnostic_order) or not date:
@@ -460,7 +492,23 @@ class Conversation:
             self.readback_complete = False
             self.selected_date = date
             self.state = 'slots'
-            return self.slot_options(date)
+            options = self.slot_options(date)
+            preference = decision.get('preferredTime') or self.preferred_time
+            self.preferred_time = None
+            if preference and not self.diagnostic_order:
+                day_slots = [slot for slot in self.slots if slot['startsAt'].startswith(date)]
+                clock = requested_time(preference, [slot['startsAt'][11:16] for slot in day_slots])
+                matches = [slot for slot in day_slots if slot['startsAt'][11:16] == clock]
+                if len(matches) == 1:
+                    self.selected = matches[0]
+                    self.state = 'confirm'
+                    self.generation += 1
+                    return self.readback()
+                message = {'en': f'I could not find a unique opening at {preference} for the selected doctor.',
+                           'hi': f'चुने हुए डॉक्टर के लिए {preference} पर एक निश्चित समय नहीं मिला।',
+                           'hinglish': f'Selected doctor ke liye {preference} par ek clear slot nahi mila.'}[self.language]
+                return message + ' ' + options
+            return options
         if action == 'list_slots':
             self.selected = None
             self.readback_complete = False
@@ -476,11 +524,12 @@ class Conversation:
             self.generation += 1
             return self.readback()
         if action == 'confirm':
-            if not self.selected or not self.readback_complete or normalized(text) not in AFFIRMATIVE:
+            if not self.selected or not self.readback_complete or not explicit_confirmation:
                 self.readback_complete = False
                 self.generation += 1
                 return self.readback() if self.selected else self.say('repeat')
-            return await self.book()
+            self.last_booking_reply = await self.book()
+            return self.last_booking_reply
         if action == 'decline':
             self.selected = None
             self.readback_complete = False
@@ -533,7 +582,14 @@ class Conversation:
         self.interrupt()
         self.state, self.selected, self.offered_slots = 'doctor', None, []
         self.diagnostic_order, self.diagnostic_pairs = None, {}
-        orders = await self.api.request('/diagnostic-orders', token=self.token, voice_call=self.voice_call)
+        try:
+            orders = await self.api.request('/diagnostic-orders', token=self.token, voice_call=self.voice_call)
+        except ApiError as error:
+            if error.code != 'POSTGRES_REQUIRED':
+                raise
+            return {'en': 'X-ray booking requires an existing scan order. I cannot check scan orders on this demo server. Would you like to speak to reception?',
+                    'hi': 'एक्स-रे बुक करने के लिए पहले से स्कैन ऑर्डर होना चाहिए। इस डेमो में मैं ऑर्डर नहीं देख सकती। क्या आप रिसेप्शन से बात करना चाहेंगे?',
+                    'hinglish': 'X-ray booking ke liye existing scan order chahiye. Is demo mein main order check nahi kar sakti. Reception se baat karenge?'}[self.language]
         eligible = [order for order in orders if not order.get('scan') and not order.get('review')
                     and order.get('report', {}).get('status') == 'ORDERED']
         if len(eligible) != 1:
@@ -604,7 +660,12 @@ class Conversation:
                 if self.diagnostic_order:
                     booked = all((result.get(kind) or {}).get('status') == 'CONFIRMED' and
                                  result[kind].get('slotId') == body[kind + 'SlotId'] for kind in ('scan', 'review'))
+                    if booked:
+                        self.last_confirmed_slot_ids = (body['scanSlotId'], body['reviewSlotId'])
                     return 'Your scan and review are confirmed.' if booked else self.say('unknown')
-                return self.say('booked') if result.get('status') == 'CONFIRMED' and result.get('slotId') == slot['slotId'] else self.say('unknown')
+                if result.get('status') == 'CONFIRMED' and result.get('slotId') == slot['slotId']:
+                    self.last_confirmed_slot_ids = (slot['slotId'],)
+                    return self.say('booked')
+                return self.say('unknown')
         self.state = 'done'
         return self.say('unknown')

@@ -9,8 +9,16 @@ const list = (name) => ({ type: 'array', items: ref(name) });
 const choice = (...values) => ({ type: 'string', enum: values });
 const object = (properties, required = Object.keys(properties)) =>
   ({ type: 'object', additionalProperties: false, required, properties });
+const memoryFields = {
+  stage: choice('doctor_choice', 'date', 'slots', 'confirm', 'done'),
+  doctorId: string, departmentId: string, day: date,
+  time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+  bookedSlot: string, reviewSlot: string,
+};
 
 export const schemas = {
+  VoiceMemory: object(memoryFields, []),
+  VoiceCheckpoint: object(memoryFields, ['stage']),
   ScheduleUpload: object({csv:{...string,maxLength:2000000}}),
   ScheduleSync: object({csv:{...string,maxLength:2000000},validationToken:string}),
   ScheduleValidation: object({valid:boolean,rows:{type:'number'},changedSlots:{type:'number'},booked:{type:'number'},validationToken:string}),
@@ -28,6 +36,7 @@ export const schemas = {
   VoiceVerification: object({ callId: string, patientId: id, pin: voicePin }),
   VoiceAcknowledgement: object({ ok: { const: true } }),
   Department: object({ departmentId: string, name: string }),
+  Location: object({ departmentId: string, name: string, floor: string, wing: string }),
   EmergencyDirectory: object({ location: string, operatingHours: string, onDuty: { type: 'array', items: string } }),
   Doctor: object({ doctorId: string, departmentId: string, name: string }),
   Slot: object({ slotId: string, doctorId: string, startsAt: timestamp, endsAt: timestamp }),
@@ -79,7 +88,10 @@ export const operations = [
   ['POST', '/voice/calls', 'openVoiceCall', 'VoiceCall', { auth: 'service', postgresOnly: true, success: 201 }],
   ['POST', '/voice/verify', 'verifyVoicePin', 'PatientSession', { auth: 'service', input: 'VoiceVerification', postgresOnly: true }],
   ['POST', '/voice/end', 'closeVoiceCall', 'VoiceAcknowledgement', { auth: 'service', input: 'VoiceCall', postgresOnly: true }],
+  ['GET', '/voice/memory', 'readVoiceMemory', 'VoiceMemory', { auth: 'patient', voiceOnly: true }],
+  ['POST', '/voice/memory', 'saveVoiceMemory', 'VoiceAcknowledgement', { auth: 'patient', voiceOnly: true, input: 'VoiceCheckpoint' }],
   ['GET', '/directory/departments', 'listDepartments', 'Department', { array: true }],
+  ['GET', '/directory/locations', 'listLocations', 'Location', { array: true }],
   ['GET', '/directory/emergency', 'getEmergencyDirectory', 'EmergencyDirectory', {}],
   ['GET', '/directory/doctors', 'listDoctors', 'Doctor', { array: true, query: 'departmentId' }],
   ['GET', '/slots', 'listSlots', 'Slot', { array: true, query: 'doctorId' }],
@@ -122,6 +134,7 @@ export function makeOpenApi() {
     const parameters = [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) =>
       ({ name, in: 'path', required: true, schema: name === 'patientId' ? id : string }));
     if (options.query) parameters.push({ name: options.query, in: 'query', schema: string });
+    if (options.voiceOnly) parameters.push({ name: 'X-Swagat-Voice-Call', in: 'header', required: true, schema: string });
     if (options.key) parameters.push({ name: 'Idempotency-Key', in: 'header', required: true, schema: { ...string, maxLength: 200 } });
     const responses = { [options.success ?? 200]: {
       description: 'Success', content: json(options.array ? list(output) : ref(output)),
