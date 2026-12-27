@@ -80,7 +80,11 @@ The teammate's uncommitted Render/notification work on `feat/portal-whatsapp` is
 Rollback a sheet allocation by downloading the current CSV, reverting the allocation and validating/syncing again. To roll back this PR, stop the API, revert the commit, and select the original database/schema/profile. Do not drop schemas, appointments or the new allocation columns as part of code rollback; retain the audit data and take a PostgreSQL backup before any manual data restoration. The old checked-in fixtures remain test-only evidence.
 # Browser voice verification
 
-Start the PostgreSQL-backed Care API and configure both voice entry points with the same server-side `SWAGAT_API_URL` and `SWAGAT_SERVICE_TOKEN`. Use a private service token for browser PIN verification. The fixture's mock service token cannot create or verify voice calls.
+For local synthetic browser tests without PostgreSQL, the API can use an in-memory PIN adapter. Set distinct, non-placeholder `SWAGAT_SERVICE_TOKEN` and `SWAGAT_PIN_RECEPTION_TOKEN` values in the ignored `.env` file, leave `DATABASE_URL` blank, and start the loopback API with `npm run dev`. This mode is only for local synthetic tests: PIN verifiers, lockouts, calls, and sessions are process-local and are cleared when the API restarts. It is not suitable for a hospital pilot.
+
+Enroll or reset a PIN after reception has verified the synthetic patient's identity by running `./tools/enroll-demo-voice-pin.ps1` from the repository root. The script accepts only patient IDs `200001`–`200006`, prompts for a patient-chosen six-digit PIN without echoing it, and sends it to the local API using the separate reception token. Start the browser voice server with the same `.env` so it uses the matching service credential.
+
+For durable testing, start the PostgreSQL-backed Care API and configure both voice entry points with the same server-side `SWAGAT_API_URL` and `SWAGAT_SERVICE_TOKEN`. Reception enrollment remains separate. The fixture's default mock service token cannot create or verify voice calls.
 
 Reception must verify the patient's identity in person before enrolling or resetting a PIN. An authorized reception operator can then submit the patient ID and their privately chosen six-digit PIN to `POST /v1/staff/voice-pin` using the separately configured `SWAGAT_PIN_RECEPTION_TOKEN`. Keep it server-side and distinct from the agent and demo staff credentials. Use a trusted API client without request-body logging or shell history. No PIN is seeded for patients 200001–200006.
 

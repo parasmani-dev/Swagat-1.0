@@ -1,9 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 import { activeFixture as fixture } from './hospital/active-fixture.mjs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { makeOpenApi, operations, validateInput } from '../../packages/contracts/index.mjs';
 import { slotEligibility, publicSlot } from './hospital/slot-eligibility.mjs';
+
+const deriveScrypt = promisify(scrypt);
 
 const routes = operations.map(([method, path, operation, optionsSchema, options]) => ({
   method, operation, options, pattern: new RegExp('^/v1' + path.replace(/\{(\w+)\}/g, '(?<$1>[^/]+)') + '$'),
@@ -37,7 +40,12 @@ async function bodyFrom(request,limit=8192) {
   catch { return reject(400, 'INVALID_JSON', 'Send a JSON object.'); }
 }
 
-export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now() } = {}) {
+export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.now(),
+  serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service',
+  receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN,
+  pinAttempts = Number(process.env.SWAGAT_PIN_ATTEMPTS ?? 5),
+  pinCooldownSeconds = Number(process.env.SWAGAT_PIN_COOLDOWN_SECONDS ?? 600),
+  voiceCallSeconds = Number(process.env.SWAGAT_VOICE_CALL_SECONDS ?? 900) } = {}) {
   const { patients, staff, departments, doctors, slots } = structuredClone(fixture);
   const patientRecords = new Map(patients.map(patient => [patient.patientId, patient]));
   const appointments = new Map(fixture.scenarios.flatMap(s => s.appointments).map(
@@ -45,6 +53,10 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   ));
   const challenges = new Map();
   const sessions = new Map();
+  const voicePins = new Map();
+  const voicePinFailures = new Map();
+  const voiceCalls = new Map();
+  const voiceTokens = new Map();
   const cases = new Map();
   const caseDepartments = new Map();
   const requests = new Map();
@@ -60,8 +72,20 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     const token = match[1];
     if (scheduling?.authenticate) return scheduling.authenticate(token, role, request.headers['x-swagat-voice-call']);
     const assigned = staff.find(member => member.token === token);
-    if (role === 'patient' && sessions.has(token)) return { id: sessions.get(token), role };
-    if (role === 'service' && token === 'mock-service') return { id: 'mock-service', role };
+    if (role === 'patient' && sessions.has(token)) {
+      const callId = voiceTokens.get(token);
+      if (callId) {
+        const call = voiceCalls.get(callId);
+        if (!call || call.expiresAt <= clock() || request.headers['x-swagat-voice-call'] !== callId) {
+          reject(403, 'FORBIDDEN', 'This patient session is not valid for this call.');
+        }
+      }
+      return { id: sessions.get(token), role };
+    }
+    if (role === 'service' && token === serviceToken) return { id: 'service', role };
+    if (role === 'pin-reception' && receptionPinToken && token === receptionPinToken && token !== serviceToken) {
+      return { id: 'reception', role };
+    }
     if (assigned && (role === assigned.role || role === 'staff')) {
       return { id: assigned.staffId, role: assigned.role };
     }
@@ -121,7 +145,73 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
     else if (!patient?.whatsappOptIn) reason = 'NO_WHATSAPP_OPT_IN';
     return { channel: reason ? 'NONE' : 'WHATSAPP', recipient: reason ? null : patient.mobile, reason };
   }
+  function requireVoicePinConfiguration() {
+    if (!serviceToken || serviceToken === 'mock-service' || !receptionPinToken || receptionPinToken === serviceToken) {
+      reject(503, 'VOICE_DISABLED', 'Voice PIN testing needs distinct service and reception credentials.');
+    }
+    if (!Number.isInteger(pinAttempts) || pinAttempts < 1 || pinAttempts > 10 ||
+        !Number.isInteger(pinCooldownSeconds) || pinCooldownSeconds < 60 || pinCooldownSeconds > 86400 ||
+        !Number.isInteger(voiceCallSeconds) || voiceCallSeconds < 60 || voiceCallSeconds > 3600) {
+      reject(503, 'VOICE_DISABLED', 'Voice PIN settings are invalid.');
+    }
+  }
   const handlers = {
+    async setVoicePin({ body }) {
+      requireVoicePinConfiguration();
+      if (!patientRecords.has(body.patientId)) reject(404, 'NOT_FOUND', 'Patient unavailable.');
+      const salt = randomBytes(16).toString('hex');
+      const verifier = await deriveScrypt(body.pin, salt, 64);
+      voicePins.set(body.patientId, { salt, verifier });
+      voicePinFailures.delete(body.patientId);
+      for (const [callId, call] of voiceCalls) {
+        if (call.patientId === body.patientId) closeVoiceCall(callId);
+      }
+      return { ok: true };
+    },
+    openVoiceCall() {
+      requireVoicePinConfiguration();
+      const callId = randomUUID();
+      voiceCalls.set(callId, { patientId: null, expiresAt: clock() + voiceCallSeconds * 1000 });
+      return { callId };
+    },
+    closeVoiceCall({ body }) {
+      requireVoicePinConfiguration();
+      closeVoiceCall(body.callId);
+      return { ok: true };
+    },
+    async verifyVoicePin({ body }) {
+      requireVoicePinConfiguration();
+      const call = voiceCalls.get(body.callId);
+      if (!call || call.expiresAt <= clock() || call.patientId) reject(401, 'PIN_VERIFICATION_FAILED', 'Private PIN verification failed.');
+      if (call.verifying) reject(409, 'CALL_VERIFY_IN_PROGRESS', 'This call is already verifying a PIN.');
+      call.verifying = true;
+      try {
+        const initialFailure = voicePinFailures.get(body.patientId);
+        if (initialFailure?.lockedUntil > clock()) reject(429, 'PIN_COOLDOWN', 'Try again later.');
+        const pin = voicePins.get(body.patientId);
+        const salt = pin?.salt ?? '00000000000000000000000000000000';
+        const verifier = await deriveScrypt(body.pin, salt, 64);
+        if (voiceCalls.get(body.callId) !== call || call.expiresAt <= clock() || call.patientId) {
+          reject(401, 'PIN_VERIFICATION_FAILED', 'Private PIN verification failed.');
+        }
+        const latestFailure = voicePinFailures.get(body.patientId);
+        if (latestFailure?.lockedUntil > clock()) reject(429, 'PIN_COOLDOWN', 'Try again later.');
+        if (!pin || voicePins.get(body.patientId) !== pin || !timingSafeEqual(verifier, pin.verifier)) {
+          const failures = (latestFailure?.failures ?? 0) + 1;
+          voicePinFailures.set(body.patientId, { failures,
+            lockedUntil: failures >= pinAttempts ? clock() + pinCooldownSeconds * 1000 : 0 });
+          reject(401, 'PIN_VERIFICATION_FAILED', 'Private PIN verification failed.');
+        }
+        voicePinFailures.delete(body.patientId);
+        const accessToken = randomBytes(32).toString('base64url');
+        call.patientId = body.patientId;
+        sessions.set(accessToken, body.patientId);
+        voiceTokens.set(accessToken, body.callId);
+        return { accessToken, patientId: body.patientId };
+      } finally {
+        call.verifying = false;
+      }
+    },
     registerPatient({ body }) {
       if ([...patientRecords.values()].some(patient => patient.mobile === body.mobile &&
         patient.dateOfBirth === body.dateOfBirth)) reject(409, 'POSSIBLE_DUPLICATE', 'Use returning-patient or staff support.');
@@ -262,6 +352,16 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       return body;
     },
   };
+
+  function closeVoiceCall(callId) {
+    for (const [token, scopedCallId] of voiceTokens) {
+      if (scopedCallId === callId) {
+        sessions.delete(token);
+        voiceTokens.delete(token);
+      }
+    }
+    voiceCalls.delete(callId);
+  }
 
   return createServer(async (request, response) => {
     try {

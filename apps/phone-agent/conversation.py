@@ -294,7 +294,10 @@ class Conversation:
                 if error.status == 429:
                     return 'Too many attempts. Contact reception or try again after the cooldown.'
                 if error.status == 401:
-                    return 'Verification failed. Check your PIN, or start a new call if this one has expired.'
+                    return 'I could not verify that PIN. Check the six digits, or ask reception to enroll or reset your PIN.'
+                if error.status == 503 and error.code == 'VOICE_DISABLED':
+                    return ('Private PIN verification is not enabled. Configure a dedicated voice service token '
+                            'and a separate reception token. PostgreSQL mode is required for durable PINs.')
                 return self.say('failed')
             self.token = result['accessToken']
             self.patient_id = None

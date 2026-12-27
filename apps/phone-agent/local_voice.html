@@ -176,6 +176,7 @@ start.onclick = async () => {
                     document.querySelector('#transcript').textContent = message.text;
                 } else if (message.type === 'pin_required') {
                     privateEntry(true); show('Enter your private PIN'); reply.textContent = message.text;
+                    document.querySelector('#flow-state').textContent = 'Stage: private PIN verification';
                 } else if (message.type === 'reply') {
                     if (pinRequired) privateEntry(false);
                     play(message);

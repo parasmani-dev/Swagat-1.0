@@ -55,6 +55,37 @@ class FakeApi:
 
 
 class ConversationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_pin_setup_errors_explain_the_next_step(self):
+        await self.turn('appointment', 'book')
+        await self.call.handle('200001')
+        original = self.api.request
+
+        async def unavailable(path, **kwargs):
+            if path == '/voice/verify':
+                raise ApiError(503, 'VOICE_DISABLED')
+            return await original(path, **kwargs)
+
+        self.api.request = unavailable
+        message = await self.call.verify_private_pin('123456')
+        self.assertIn('dedicated voice service token', message)
+        self.assertIn('separate reception token', message)
+        self.assertEqual(self.call.state, 'pin')
+
+    async def test_unenrolled_or_incorrect_voice_pin_points_to_reception(self):
+        await self.turn('appointment', 'book')
+        await self.call.handle('200001')
+        original = self.api.request
+
+        async def rejected(path, **kwargs):
+            if path == '/voice/verify':
+                raise ApiError(401, 'PIN_VERIFICATION_FAILED')
+            return await original(path, **kwargs)
+
+        self.api.request = rejected
+        message = await self.call.verify_private_pin('123456')
+        self.assertIn('ask reception to enroll or reset your PIN', message)
+        self.assertEqual(self.call.state, 'pin')
+
     async def test_scan_requires_order_and_confirms_linked_pair(self):
         await self.verified()
         self.call.departments.append({'departmentId': 'radiology', 'name': 'Radiology'})
