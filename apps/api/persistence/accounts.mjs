@@ -42,7 +42,8 @@ export function createAccountStore(pool,{setupCode='',sessionSeconds=3600,clock=
   if(role==='patient'&&!patientId){
    if(typeof body.mobile!=='string'||!/^\+[1-9][0-9]{7,14}$/.test(body.mobile))fail(400,'INVALID_INPUT','Enter a phone number with country code.');
    if(typeof body.dateOfBirth!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(body.dateOfBirth)||!Number.isFinite(Date.parse(body.dateOfBirth))||new Date(body.dateOfBirth).toISOString().slice(0,10)!==body.dateOfBirth||body.dateOfBirth>'9999'||Date.parse(body.dateOfBirth)>Date.now()||body.dateOfBirth<'1900-01-01')fail(400,'INVALID_INPUT','Enter a valid date of birth.');
-   const gender=['female','male','other','undisclosed'].includes(body.gender)?body.gender:'undisclosed';
+   const gender=body.gender;
+   if(!['female','male','other','undisclosed'].includes(gender))fail(400,'INVALID_INPUT','Select a sex / gender option.');
    patientId=(await db.query('INSERT INTO swagat_patients(name,mobile,date_of_birth,gender) VALUES($1,$2,$3,$4) RETURNING patient_id',[name,body.mobile,body.dateOfBirth,gender])).rows[0].patient_id;
   }
   if(role==='supervisor'){staffId='SUP-'+randomUUID();await db.query("INSERT INTO swagat_staff(staff_id,role,token_hash,coverage_departments) VALUES($1,'supervisor',$2,'{}')",[staffId,hash(randomBytes(32))]);}

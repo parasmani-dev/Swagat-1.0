@@ -50,7 +50,7 @@ export function createScheduleAllocations(pool,reject){
       const {rows:accounts}=await pool.query("SELECT staff_id,enabled FROM swagat_staff WHERE role='triage'");
       const nurses=fixture.staff.filter(member=>member.role==='triage').map(member=>({staffId:member.staffId,name:member.name,enabled:accounts.find(account=>account.staff_id===member.staffId)?.enabled===true,coverageDepartmentIds:member.coverageDepartmentIds??[],dutyStatus:'NOT_CONFIGURED'}));
       const slots=[...canonical.values()].map(r=>({...r,booking_status:byId.get(r.slot_id)?.allocation_status??'available',patient_id:byId.get(r.slot_id)?.allocated_patient_id??'',application_status:appById.get(r.slot_id)?.status??null}));
-      return {hospital:fixture.hospital??{name:'Legacy test hospital',fictional:true},departments:fixture.departments,doctors:fixture.doctors,nurses,directory:fixture.directory??[],patients:await patients(),slots,events,storage:'postgresql',csv:toCsv(slots.map(({application_status:_status,...row})=>row))};
+      return {hospital:fixture.hospital??{name:'Legacy test hospital',fictional:true},departments:fixture.departments,doctors:fixture.doctors,nurses,directory:fixture.directory??[],patients:await patients(),reservations:state.appointments,slots,events,storage:'postgresql',csv:toCsv(slots.map(({application_status:_status,...row})=>row))};
     },
     async validateSchedule({body}){
       const rows=parse(body.csv);const state=await snapshot();const proposed=await changes(pool,rows,state);

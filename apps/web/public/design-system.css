@@ -12,3 +12,23 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}@media print{.ds-sidebar,.ds-topbar,.ds-local-banner,button,form{display:none!important}.ds-main{margin:0}.ds-content{max-width:none}}
 .ds-sidebar nav button[data-icon]:before{content:attr(data-icon);width:19px;flex:none;text-align:center;font:17px var(--display)}.case-heading .badge{flex-shrink:0;white-space:nowrap}.ds-content #status{color:var(--muted)}.ds-content #status.error{color:var(--destructive)}.ds-topbar{flex-shrink:0}.ds-sidebar-bottom .ds-home-link{font:11px var(--mono);display:block;margin-bottom:20px;text-decoration:none;color:var(--muted)}
 .is-auth #nurse-auth{max-width:420px;margin:32px auto;border-radius:0}.ds-content .heading small{color:var(--muted)}.ds-content p#status{font-family:var(--mono);font-size:12px}.ds-content .hero>h1{margin-top:0}
+
+.is-auth [data-view],.is-auth .view,.is-auth .ds-sign-out{display:none}
+.profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:1rem;margin:1.5rem 0 .5rem}
+.profile-grid dt,.record-group summary small,#patient-details>small{font:11px var(--mono);color:var(--muted)}
+.profile-grid dd{font:500 1.15rem var(--display);margin:.4rem 0;overflow-wrap:anywhere}
+.record-group{border-bottom:1px solid var(--border);margin:0;padding:.5rem 0;color:var(--fg)}
+.record-group summary{cursor:pointer;padding:.75rem .25rem;font:500 1rem var(--display);text-transform:capitalize}
+.record-group summary small{margin-left:.7rem;white-space:normal;text-transform:none}
+.record-group article{border-left:2px solid var(--accent);padding:.25rem 1rem;margin:.5rem 0 1rem}
+#patient-details,#patient-directory{margin:1rem 0;padding:clamp(18px,3vw,32px);background:var(--card);border:1px solid var(--border);border-radius:16px}
+.handoff-alert{position:fixed;z-index:60;bottom:1rem;right:1rem;max-width:min(28rem,calc(100% - 2rem));background:#991b1b;color:white;padding:1rem;border:2px solid #dc2626;border-radius:16px}
+.handoff-alert strong{display:block;margin-bottom:.75rem}.handoff-alert button{background:white;color:black;margin-right:.5rem}
+[hidden].handoff-alert{display:none}
+
+#patient-details{border-top:4px solid var(--accent)}
+#patient-details h2,#patient-directory h2{font-family:var(--display);letter-spacing:-.035em}
+#booking-slots{max-height:24rem;overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:.5rem}
+#patient-directory summary:hover,.record-group summary:focus-visible{background:var(--muted-bg)}
+
+.directory-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.6rem;max-height:16rem;overflow:auto;padding:1rem;list-style:none;font:12px var(--mono)}

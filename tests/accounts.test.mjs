@@ -67,7 +67,7 @@ test('deployed accounts use the Care database, enforce roles, and preserve sessi
  const retried=await call(movePath,{session:patient,body:{slotId:replacement.slotId,confirmedByPatient:true},headers:{'idempotency-key':moveKey}});assert.deepEqual(retried.data,moved.data);
  const availableAgain=await call('/patient-api/slots?doctorId='+hospital.data.doctors[0].doctorId,{session:patient});assert(availableAgain.data.some(slot=>slot.slotId===input.slotId));
  const moveEvents=await pool.query("SELECT 1 FROM swagat_events WHERE payload->>'appointmentId'=$1 AND payload->>'type'='appointment.rescheduled'",[booking.data.appointmentId]);assert.equal(moveEvents.rowCount,1);
- const others=await call('/auth/patient/register',{body:{name:'Other Patient',email:'other@example.test',password,mobile:'+12025559872',dateOfBirth:'1992-03-04'}});assert.equal(others.status,201);assert.equal((await call('/patient-api/appointments/'+booking.data.appointmentId,{session:others})).status,404);
+ const others=await call('/auth/patient/register',{body:{name:'Other Patient',email:'other@example.test',password,mobile:'+12025559872',dateOfBirth:'1992-03-04',gender:'undisclosed'}});assert.equal(others.status,201);assert.equal((await call('/patient-api/appointments/'+booking.data.appointmentId,{session:others})).status,404);
  assert.equal((await call('/patient-api/appointments',{session:others,body:input,headers:{'idempotency-key':randomUUID()}})).status,201);
  assert.equal((await call(movePath,{session:patient,body:input,headers:{'idempotency-key':randomUUID()}})).status,409);
  assert.equal((await call('/patient-api/appointments/'+booking.data.appointmentId,{session:patient})).data.slotId,replacement.slotId);

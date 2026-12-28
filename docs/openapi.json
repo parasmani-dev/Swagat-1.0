@@ -5792,6 +5792,7 @@
           "nurses",
           "directory",
           "patients",
+          "reservations",
           "slots",
           "events",
           "storage",
@@ -5833,6 +5834,37 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Patient"
+            }
+          },
+          "reservations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "appointment_id",
+                "patient_id",
+                "slot_id",
+                "status"
+              ],
+              "properties": {
+                "appointment_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "patient_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "slot_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "status": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
             }
           },
           "slots": {
