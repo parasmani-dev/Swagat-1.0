@@ -119,8 +119,10 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 #roster .roster-card table{width:100%}
 @media(max-width:1023px){#roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){#roster{grid-template-columns:1fr}}
-.ds-sidebar{padding:22px 12px;gap:14px}
-.ds-sidebar .ds-brand{justify-content:center;font-size:22px;letter-spacing:-1px;padding:4px 0 10px}
+:root{--sidebar:148px}
+.ds-sidebar{padding:18px 8px;gap:12px}
+.ds-sidebar .ds-brand{justify-content:center;gap:6px;font-size:20px;letter-spacing:-1px;padding:4px 0 10px}
+.ds-sidebar .ds-brand i{width:26px;height:26px;font-size:21px}
 .ds-sidebar .ds-workspace-label{text-align:center;padding:0 3px}
 .ds-sidebar nav{gap:3px}
 .ds-sidebar nav a,.ds-sidebar nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:5px;min-height:66px;padding:7px 6px;font:500 12px/1.25 var(--display);border-radius:16px}
@@ -131,4 +133,4 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 .ds-sidebar-bottom .ds-home-link{margin-bottom:8px}
 .ds-sidebar-bottom p{font-size:10px;line-height:1.4;margin:8px 0}
 .ds-sidebar-bottom .ds-sign-out,.ds-sidebar-bottom .ds-switch-account{font:11px var(--mono);white-space:normal;min-height:44px;padding:8px}
-@media(max-width:767px){.ds-sidebar{width:min(232px,85vw)}.ds-sidebar nav a,.ds-sidebar nav button{min-height:68px}}
+@media(max-width:767px){.ds-sidebar{width:min(var(--sidebar),85vw)}.ds-sidebar nav a,.ds-sidebar nav button{min-height:68px}}
