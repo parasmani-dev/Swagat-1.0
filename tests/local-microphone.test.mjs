@@ -40,8 +40,8 @@ function harness() {
   return {run,sent};
 }
 
-test('normal turns end after 460 ms, short replies after 640 ms and IDs allow pauses', async () => {
-  for (const [state, voiced, pause] of [['doctor',50,460], ['confirm',10,640], ['id',60,900]]) {
+test('normal turns end after 340 ms, short replies after 500 ms and IDs allow pauses', async () => {
+  for (const [state, voiced, pause] of [['doctor',50,340], ['confirm',10,500], ['id',60,900]]) {
     const {run,sent} = harness();
     await run('start.onclick()');
     run(`ws.onopen(); frames(15); respond('${state}'); playback.onended(); frames(${voiced},true); frames(${pause/20-1})`);
