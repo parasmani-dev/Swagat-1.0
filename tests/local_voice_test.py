@@ -5,6 +5,8 @@
 # ///
 import base64
 import asyncio
+import struct
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 import sys
 from pathlib import Path
@@ -14,7 +16,8 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'apps' / 'phone-agent'))
 from local_voice import create_app, safe_error, diagnostic_transcript, local_calendar_date, local_date_reply, HOSPITAL_TIME, named_availability_reply
-from openai_voice import OpenAIConversation, OpenAIConversationError
+from browser_speech import BrowserSpeech
+from openai_voice import OpenAIConversation, OpenAIConversationError, OpenAISpeech
 from conversation import ApiError, Conversation
 from hospital_questions import HospitalQuestions
 from unittest.mock import AsyncMock
@@ -25,6 +28,36 @@ from conversation_test import FakeApi, ScriptedModel
 from local_voice import previous_appointment, same_call_booking_detail
 
 PCM = b'\x01\x00' * 80
+
+
+class OpenAIBrowserSpeechTests(unittest.IsolatedAsyncioTestCase):
+    async def test_plays_first_audio_before_the_rest_and_keeps_split_samples(self):
+        remaining_audio = asyncio.Event()
+        pcm = struct.pack('<6h', 3, 6, 9, -12, -6, -3)
+
+        async def chunks():
+            yield pcm[:7]
+            await remaining_audio.wait()
+            yield pcm[7:]
+
+        @asynccontextmanager
+        async def stream(**options):
+            self.assertEqual(options['response_format'], 'pcm')
+            yield SimpleNamespace(iter_bytes=chunks)
+
+        speech = OpenAISpeech(SimpleNamespace(audio=SimpleNamespace(speech=SimpleNamespace(
+            with_streaming_response=SimpleNamespace(create=stream),
+        ))), 'test-stt', 'test-tts', 'alloy')
+        browser = BrowserSpeech(SimpleNamespace(synthesis=speech))
+        self.assertTrue(browser.streaming_tts)
+        reply = browser.synthesize('Hello', 'en')
+        try:
+            first = await asyncio.wait_for(anext(reply), 1)
+            self.assertEqual(first, struct.pack('<h', 6))
+            remaining_audio.set()
+            self.assertEqual([part async for part in reply], [struct.pack('<h', -7)])
+        finally:
+            await reply.aclose()
 
 
 class BookingContextTests(unittest.TestCase):

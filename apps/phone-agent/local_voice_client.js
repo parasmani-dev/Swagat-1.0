@@ -242,7 +242,7 @@ function receiveSamples(samples) {
     quietMs = loudMs >= 60 ? 0 : quietMs + duration;
     // Leave extra room for softly spoken fragments and grouped patient ID digits.
     const faint = peak < noiseFloor * 2.5 && voicedMs < 1000;
-    const pause = faint ? 2000 : stage === 'id' ? 900 : voicedMs < 400 ? 640 : 460;
+    const pause = faint ? 2000 : stage === 'id' ? 900 : voicedMs < 400 ? 500 : 340;
     if (loud && quietMs >= pause && loudMs < 60) return;
     if (quietMs >= pause || sampleCount >= context.sampleRate * 19.8) sendTurn();
 }

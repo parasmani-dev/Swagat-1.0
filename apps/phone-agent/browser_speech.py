@@ -2,10 +2,12 @@
 import asyncio
 import base64
 import json
+from contextlib import aclosing
 from urllib.parse import urlencode
 
 from websockets.asyncio.client import connect
 
+from openai_voice import OpenAISpeech
 from sarvam_voice import SarvamSpeech, SarvamSpeechError
 
 
@@ -15,8 +17,9 @@ class BrowserSpeech:
         self.tts = getattr(pipeline, 'synthesis', None)
         self.streaming_stt = isinstance(self.stt, SarvamSpeech) and self.stt.stt_model in {
             'saaras:v4', 'saaras:v3-realtime'}
-        self.streaming_tts = isinstance(self.tts, SarvamSpeech) and self.tts.tts_model in {
-            'bulbul:v4-flash', 'bulbul:v3'}
+        self.streaming_tts = isinstance(self.tts, OpenAISpeech) or (
+            isinstance(self.tts, SarvamSpeech) and self.tts.tts_model in {'bulbul:v4-flash', 'bulbul:v3'}
+        )
         self.connect = connector
 
     def socket(self, endpoint, params, provider):
@@ -60,6 +63,11 @@ class BrowserSpeech:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
     async def synthesize(self, text, language):
+        if isinstance(self.tts, OpenAISpeech):
+            async with aclosing(self.tts.stream_synthesis(text)) as chunks:
+                async for audio in chunks:
+                    yield audio
+            return
         params = {'model': self.tts.tts_model, 'send_completion_event': 'true'}
         async with self.socket('text-to-speech/ws', params, self.tts) as socket:
             await socket.send(json.dumps({'type': 'config', 'data': {

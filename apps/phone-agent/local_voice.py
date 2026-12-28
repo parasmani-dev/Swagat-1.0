@@ -17,6 +17,7 @@ from browser_requests import BOOK, CLOCK, EXCLUDE, IMAGING, imaging_booking, loc
 from urllib.parse import quote
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -1036,7 +1037,7 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
             if synthesis and not synthesis.done():
                 synthesis.cancel()
 
-        async def send_reply(text):
+        async def send_reply(text, turn_timing=None):
             nonlocal synthesis, reply_number, awaiting_playback
             if conversation.state == 'pin':
                 await ws.send_json({'type': 'pin_required', 'text': text})
@@ -1048,7 +1049,7 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                 reply_number += 1
                 if conversation.state == 'confirm':
                     conversation.readback_complete = False
-                synthesis = asyncio.create_task(deliver_stream(text, generation, reply_number))
+                synthesis = asyncio.create_task(deliver_stream(text, generation, reply_number, turn_timing))
                 try:
                     await asyncio.shield(synthesis)
                 except asyncio.CancelledError:
@@ -1067,8 +1068,9 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                 await ws.send_json({'type': 'reply', 'text': text, 'generation': generation,
                                     'audio': base64.b64encode(audio).decode(), 'state': conversation.state, 'action': conversation.last_action})
 
-        async def deliver_stream(text, generation, reply_id):
+        async def deliver_stream(text, generation, reply_id, turn_timing):
             nonlocal awaiting_playback
+            synthesis_started = monotonic()
             await ws.send_json({'type': 'reply_start', 'replyId': reply_id, 'text': text,
                                 'state': conversation.state, 'action': conversation.last_action})
             key = (conversation.language, text)
@@ -1079,9 +1081,17 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
 
             async def emit(audio):
                 nonlocal sent_audio
+                first_audio = not sent_audio
                 sent_audio = True
                 await ws.send_json({'type': 'reply_audio', 'replyId': reply_id,
                                     'audio': base64.b64encode(audio).decode()})
+                if first_audio and deployment and turn_timing is not None:
+                    received, recognized = turn_timing
+                    logger.info(
+                        'Browser voice latency (ms): recognition_finalize=%d decision_and_api=%d first_audio=%d server_total=%d',
+                        (recognized - received) * 1000, (synthesis_started - recognized) * 1000,
+                        (monotonic() - synthesis_started) * 1000, (monotonic() - received) * 1000,
+                    )
 
             if cached:
                 await emit(cached)
@@ -1112,12 +1122,14 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
         async def respond(audio, recognition=None):
             nonlocal emergency_context, pending_imaging, scan_step, scan_day, scan_proposal
             stage = "Speech recognition"
+            received = monotonic()
             try:
                 if recognition is None:
                     text = await speech.recognize(audio, SAMPLE_RATE,
                                                   keyterms=speech_terms() if stream_protocol else keyterms_for(conversation))
                 else:
                     text = await asyncio.wait_for(recognition, 5)
+                recognized = monotonic()
                 if not text.strip():
                     await ws.send_json({'type': 'transcript', 'text': '[No speech recognized]'})
                     await ws.send_json({'type': 'error', 'message': 'No speech was recognized. Speak clearly and try again.'})
@@ -1349,10 +1361,11 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                         questions.focus = conversation.last_action
                         memory.options = ()
                     stage = "Speech synthesis"
+                    turn_timing = (received, recognized)
                     if save:
-                        await asyncio.gather(send_reply(reply), memory.checkpoint(conversation, booked))
+                        await asyncio.gather(send_reply(reply, turn_timing), memory.checkpoint(conversation, booked))
                     else:
-                        await send_reply(reply)
+                        await send_reply(reply, turn_timing)
                     # Keep only a short, per-call history. Private entry and identity
                     # turns never enter model context.
                     if prior_state not in {'id', 'pin'} and conversation.state not in {'id', 'pin'} and not recalled:

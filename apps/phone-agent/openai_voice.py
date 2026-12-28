@@ -3,6 +3,7 @@ import asyncio
 import io
 import os
 import wave
+from array import array
 from speech_audio import normalize_speech_pcm
 import json
 from datetime import datetime, timedelta, timezone
@@ -129,12 +130,28 @@ class OpenAISpeech:
 
     async def synthesize(self, text, language="en"):
         response = await self.client.audio.speech.create(model=self.tts_model, voice=self.voice, input=text, response_format='pcm')
+        return self._downsample_pcm(response.content)
+
+    @staticmethod
+    def _downsample_pcm(audio):
         # OpenAI PCM is signed 16-bit little-endian mono at 24 kHz.
-        # Average each group of three samples for the Exotel 8 kHz stream.
-        from array import array
-        samples = array('h', response.content)
-        result = array('h', (sum(samples[i:i+3]) // 3 for i in range(0, len(samples)-2, 3)))
-        return result.tobytes()
+        samples = array('h', audio)
+        return array('h', ((a + b + c) // 3 for a, b, c in zip(
+            samples[::3], samples[1::3], samples[2::3],
+        ))).tobytes()
+
+    async def stream_synthesis(self, text):
+        # Transport chunks can split a sample or a group of three samples.
+        remainder = b''
+        async with self.client.audio.speech.with_streaming_response.create(
+            model=self.tts_model, voice=self.voice, input=text, response_format='pcm',
+        ) as response:
+            async for chunk in response.iter_bytes():
+                audio = remainder + chunk
+                aligned = len(audio) - len(audio) % 6
+                remainder = audio[aligned:]
+                if aligned:
+                    yield self._downsample_pcm(audio[:aligned])
 
 
 class SpeechPipeline:
