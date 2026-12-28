@@ -18,12 +18,15 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
     try {
       const message = { idempotencyKey: event.eventId, recipient: current.recipient, patientId: event.patientId, template: 'swagat_report_delayed' };
       const result = current.channel === 'SMS' ? await channelSender.sendMessage({ ...message, body: 'Swagat: There is an update to your hospital appointment. Sign in to the patient portal or call Swagat to review your options.' }) : await channelSender.sendTemplate(message);
-      if (!['SENT', 'DELIVERED'].includes(result.status)) throw new Error('Notification delivery failed');
+      if (!['SENT', 'DELIVERED'].includes(result.status)) throw Object.assign(new Error('Notification delivery failed'),{definiteFailure:result.status==='FAILED'});
       return { status: result.status, channel: current.channel,
         ...(current.channel === 'WHATSAPP' && sender.tracksMetaDelivery && { messageId: result.messageId }),
       };
-    } catch {
+    } catch (error) {
+      const meta=current.channel==='WHATSAPP' && sender.tracksMetaDelivery;
+      if(meta && !error.definiteFailure)return {status:'FAILED',reason:'PROVIDER_OUTCOME_UNKNOWN'};
       await serviceApi.recordDelivery(event.eventId, 'FAILED');
+      if(meta)return {status:'FAILED',reason:'PROVIDER_ERROR'};
       const callback = await serviceApi.reportDelayCallback(event.eventId);
       return { status: 'CALLBACK_QUEUED', caseId: callback.caseId };
     }

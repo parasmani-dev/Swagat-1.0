@@ -13,12 +13,19 @@ function displayName(value){if(typeof value!=='string'||!value.trim()||value.len
 export async function passwordHash(password){const salt=randomBytes(16).toString('hex');const key=await scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024});return ['scrypt',salt,key.toString('hex')].join('$');}
 async function passwordMatches(password,encoded){const [type,salt,hex]=encoded.split('$');if(type!=='scrypt'||!salt||!hex)return false;const key=await scrypt(password,salt,64,{N:32768,r:8,p:1,maxmem:64*1024*1024});const expected=Buffer.from(hex,'hex');return key.length===expected.length&&timingSafeEqual(key,expected);}
 const user=row=>({id:row.account_id,name:row.name,email:row.email,role:row.role,patientId:row.patient_id??null,staffId:row.staff_id??null});
-export function createAccountStore(pool,{setupCode='',sessionSeconds=3600}={}){
+export function createAccountStore(pool,{setupCode='',sessionSeconds=3600,clock=()=>Date.now()}={}){
  let dummyHash;
  async function migrate(){const db=await pool.connect();try{await db.query('BEGIN');await db.query('SELECT pg_advisory_xact_lock(821016)');await db.query(await readFile(new URL('./016-accounts.sql',import.meta.url),'utf8'));await db.query('COMMIT');}catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}dummyHash=await passwordHash(randomBytes(24).toString('base64url'));}
  async function limit(key,maximum=10){
-  const window=Math.floor(Date.now()/60000),digest=hash(key),db=await pool.connect();let count;
+  const window=Math.floor(clock()/60000),digest=hash(key),db=await pool.connect();let count;
   try{await db.query('BEGIN');await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,821018))',[digest]);await db.query(`INSERT INTO swagat_auth_limits(limit_key,window_start) VALUES($1,$2) ON CONFLICT(limit_key,window_start) DO UPDATE SET attempts=swagat_auth_limits.attempts+1`,[digest,window]);count=(await db.query('SELECT COALESCE(sum(attempts),0)::int AS count FROM swagat_auth_limits WHERE limit_key=$1 AND window_start >= $2',[digest,window-14])).rows[0].count;await db.query('COMMIT');}catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
+  // Bound cleanup work per request, including throttled requests. Skip rows
+  // another instance is pruning and retain every bucket in the active window.
+  await pool.query(`WITH expired AS (
+    SELECT limit_key,window_start FROM swagat_auth_limits WHERE window_start < $1
+    ORDER BY window_start LIMIT 500 FOR UPDATE SKIP LOCKED
+  ) DELETE FROM swagat_auth_limits a USING expired e
+    WHERE a.limit_key=e.limit_key AND a.window_start=e.window_start`,[window-14]);
   if(count>maximum)fail(429,'RATE_LIMITED','Too many attempts. Try again later.');
  }
  async function makeSession(db,account){const token=randomBytes(32).toString('base64url'),csrfToken=randomBytes(24).toString('base64url');await db.query('INSERT INTO swagat_account_sessions(token_hash,account_id,csrf_token,expires_at) VALUES($1,$2,$3,now()+$4*interval \'1 second\')',[hash(token),account.account_id,csrfToken,sessionSeconds]);return {token,csrfToken,user:user(account)};}

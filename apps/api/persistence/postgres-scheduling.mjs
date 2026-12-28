@@ -255,6 +255,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
           // An explicitly rejected send can be retried after a short backoff.
           if (body.status === 'FAILED' && rows[0].status === 'FAILED') {
             await db.query("UPDATE swagat_appointment_notification_claims SET claim_until=now()+interval '30 seconds' WHERE event_id=$1", [body.eventId]);
+            await db.query("UPDATE swagat_report_delay_notifications SET claim_until=now()+interval '30 seconds' WHERE event_id=$1 AND callback_case_id IS NULL", [body.eventId]);
           }
           return rows[0];
         });

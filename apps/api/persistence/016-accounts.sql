@@ -40,3 +40,4 @@ CREATE TABLE IF NOT EXISTS swagat_account_audit (
  event text NOT NULL,
  occurred_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS swagat_auth_limits_expiry ON swagat_auth_limits(window_start);

@@ -135,7 +135,7 @@ export const operations = [
   ['GET', '/notifications/preferences', 'getMessagingConsent', 'MessagingConsent', { auth: 'patient', postgresOnly: true }],
   ['PATCH', '/notifications/preferences', 'updateMessagingConsent', 'MessagingConsent', { auth: 'patient', input: 'MessagingConsent', postgresOnly: true }],
   ['GET', '/notifications/appointment-events/{eventId}/route', 'getAppointmentNotificationRoute', 'AppointmentNotificationRoute', { auth: 'service' }],
-  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service' }],
+  ['POST', '/notifications/appointment-events/{eventId}/claim', 'claimAppointmentNotification', 'AppointmentNotificationRoute', { auth: 'service', query: 'dispatch' }],
   ['GET', '/notifications/report-delays/{eventId}/route', 'getReportDelayRoute', 'ReportDelayRoute', { auth: 'service', postgresOnly: true }],
   ['POST', '/notifications/report-delays/{eventId}/claim', 'claimReportDelay', 'ReportDelayRoute', { auth: 'service', postgresOnly: true, query: 'dispatch' }],
   ['POST', '/notifications/report-delays/{eventId}/callback', 'createReportDelayCallback', 'CallbackCase', { auth: 'service', postgresOnly: true }],

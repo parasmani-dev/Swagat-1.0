@@ -4919,6 +4919,14 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          {
+            "name": "dispatch",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         ],
         "responses": {
