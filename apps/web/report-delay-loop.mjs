@@ -11,6 +11,8 @@ export async function runReportDelayLoop({ serviceApi, sender, smsSender, interv
   const run = createNotificationRunner({
     serviceApi: {
       ...serviceApi,
+      // The wrapper selects one stream; do not let the runner bypass it.
+      pendingEvents: undefined,
       events: () => serviceApi.pendingEvents
         ? serviceApi.pendingEvents(appointments ? 'appointments' : 'reports')
         : serviceApi.events().then(events => events.filter(event => appointments ? event.type.startsWith('appointment.') : event.type === 'report.delayed')),

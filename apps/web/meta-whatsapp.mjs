@@ -12,8 +12,8 @@ export function createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersio
         headers: { authorization: 'Bearer ' + accessToken, 'content-type': 'application/json', ...(idempotencyKey && {'x-idempotency-key': idempotencyKey}) },
         body: JSON.stringify({ messaging_product: 'whatsapp', to: recipient, type: 'text', text: { preview_url: false, body: text } }),
       });
+      if(!response.ok)throw Object.assign(new Error('Meta WhatsApp request rejected'),{status:response.status,definiteFailure:true});
       const payload = await response.json();
-      if (!response.ok) throw Object.assign(new Error(payload.error?.message ?? 'Meta WhatsApp request failed'), { status: response.status, payload });
       const messageId = payload.messages?.[0]?.id;
       if (typeof messageId !== 'string' || !messageId) throw new Error('Meta did not return a message ID');
       return { status: 'SENT', messageId };
@@ -29,8 +29,8 @@ export function createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersio
           ...(parameters.length ? { components: [{ type: 'body', parameters: parameters.map(text => ({ type: 'text', text })) }] } : {}),
         } }),
       });
+      if(!response.ok)throw Object.assign(new Error('Meta WhatsApp request rejected'),{status:response.status,definiteFailure:true});
       const payload = await response.json();
-      if (!response.ok) throw Object.assign(new Error(payload.error?.message ?? 'Meta WhatsApp request failed'), { status: response.status, payload });
       const messageId = payload.messages?.[0]?.id;
       if (typeof messageId !== 'string' || !messageId) throw new Error('Meta did not return a message ID');
       return { status: 'SENT', messageId };

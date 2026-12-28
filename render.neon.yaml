@@ -17,6 +17,4 @@ services:
         generateValue: true
       - key: SWAGAT_RECEPTION_PHONE
         value: 080 4027 0332
-      # Optional synthetic-data rehearsal clock; remove for real-time scheduling.
-      - key: SWAGAT_DEMO_CLOCK
-        value: 2026-12-27T00:00:00Z
+      # Set SWAGAT_DEMO_CLOCK explicitly on the host only for a synthetic demo.

@@ -39,7 +39,10 @@ export function createNotificationRunner({ serviceApi, sender, smsSender, clock 
       const result = await deliver(event);
       if (result.status === 'FAILED') await serviceApi.recordDelivery(event.eventId, 'FAILED');
       return result;
-    } catch {
+    } catch (error) {
+      // A lost response may follow a successful send. Keep that Meta claim for
+      // reconciliation; only an explicit provider rejection is safe to retry.
+      if(sender.tracksMetaDelivery && !error.definiteFailure)return {status:'FAILED',reason:'PROVIDER_OUTCOME_UNKNOWN'};
       await serviceApi.recordDelivery(event.eventId, 'FAILED');
       return { status: 'FAILED', reason: 'PROVIDER_ERROR' };
     }
