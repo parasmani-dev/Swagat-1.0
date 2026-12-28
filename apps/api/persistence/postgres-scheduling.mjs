@@ -20,6 +20,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./011-voice-pin.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./012-voice-memory.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./013-browser-handoff.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./018-browser-handoff-withdrawal.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./014-pin-enrollment.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./010-schedule-allocations.sql', import.meta.url), 'utf8'));

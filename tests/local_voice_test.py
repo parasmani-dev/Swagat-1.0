@@ -1,7 +1,7 @@
 """Credential-free local microphone harness tests using a simulated browser."""
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["fastapi", "httpx", "uvicorn"]
+# dependencies = ["fastapi", "httpx", "uvicorn", "websockets>=14"]
 # ///
 import base64
 import asyncio

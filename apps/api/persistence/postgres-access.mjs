@@ -128,9 +128,10 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
     async cancelBrowserHandoff({ body }) {
       const { rowCount } = await pool.query(`UPDATE swagat_escalations
         SET status = 'RESOLVED', resolved_at = COALESCE(resolved_at, now()),
+            browser_cancelled_at = COALESCE(browser_cancelled_at, now()),
             summary = 'Staff assistance withdrawn by the browser caller.'
         WHERE call_id = $1 AND browser_started_at IS NOT NULL
-          AND (status = 'OPEN' OR (status = 'RESOLVED' AND summary = 'Staff assistance withdrawn by the browser caller.'))`,
+          AND (status = 'OPEN' OR browser_cancelled_at IS NOT NULL)`,
       [body.callId]);
       if (!rowCount) reject(409, 'CASE_STATE_CONFLICT', 'No open browser staff request to cancel.');
       return {ok: true};

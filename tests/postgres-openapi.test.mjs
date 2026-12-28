@@ -177,6 +177,18 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   const resolved = await invoke('updateEscalationStatus', {token: triage, params: browserParams, body: {status: 'RESOLVED'}});
   assert.equal(resolved.browserEndedAt, ended.browserEndedAt);
   assert.ok(resolved.resolvedAt);
+  const cancelledCase = await invoke('createEscalation', { token: service, body: {
+    summary: 'Browser request to withdraw', priority: 'ROUTINE', callId: 'contract-cancel-call',
+    browserStartedAt: '2029-12-31T10:05:00Z',
+  } });
+  const cancelBrowser = { token: service, body: { callId: cancelledCase.callId } };
+  await invoke('cancelBrowserHandoff', cancelBrowser);
+  await invoke('cancelBrowserHandoff', cancelBrowser);
+  const cancelled = await invoke('getVoiceEscalation', { token: service, params: { caseId: cancelledCase.caseId } });
+  assert.equal(cancelled.status, 'RESOLVED');
+  assert.equal(cancelled.assigneeId, null);
+  assert.ok(cancelled.resolvedAt);
+  await invoke('cancelBrowserHandoff', { ...closeBrowser, expected: 409 });
   const caseParams = { caseId: callback.caseId };
   await invoke('assignEscalation', { token: supervisor, params: caseParams, body: { assigneeId: 'NUR001' } });
   await invoke('getCallbackContact', { token: triage, params: caseParams });
