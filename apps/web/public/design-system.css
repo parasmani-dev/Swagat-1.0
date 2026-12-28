@@ -93,3 +93,13 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 .booking-day{margin-top:1.6rem}
 .booking-day .booking-times{grid-template-columns:repeat(auto-fill,minmax(min(100%,145px),1fr))}
 .booking-day .slot{font:500 1rem var(--mono);text-align:center;min-height:58px}
+.recent-bookings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:1rem;margin-top:1.2rem}
+.recent-booking{border:1px solid var(--border);border-radius:16px;background:var(--card);padding:1.25rem;min-width:0}
+.recent-booking-head{display:flex;align-items:flex-start;justify-content:space-between;gap:.8rem;flex-wrap:wrap}
+.recent-booking-head strong{font:600 1.1rem var(--display)}
+.recent-booking p{font:1rem var(--serif);line-height:1.5;margin:1rem 0}
+.recent-booking small{font:10px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.ds-sidebar-bottom .ds-sign-out,.ds-sidebar-bottom .ds-switch-account{width:100%;min-height:44px;margin-top:.5rem}
+.ds-sidebar-bottom .ds-switch-account{background:var(--accent);border-color:var(--accent);color:#000}
+.is-auth .ds-switch-account,.is-auth .ds-sign-out{display:none}
+.ds-topbar #sign-out,.ds-content>#sign-out,.ds-content>#nurse-clear{display:none}

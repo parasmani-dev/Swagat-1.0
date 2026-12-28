@@ -59,11 +59,42 @@ function reservations(){
  if(!rows.length)target.textContent='No active reservations.';
 }
 function doctors(){if(!data)return;$('doctor').innerHTML='<option value="">All doctors</option>'+data.doctors.filter(d=>!$('department').value||d.departmentId===$('department').value).map(d=>`<option value="${escape(d.doctorId)}">${escape(d.name)}</option>`).join('');roster();}
-async function load(){data=await api('/staff/hospital');$('storage').textContent=data.hospital.name+' / PostgreSQL';$('auth').hidden=true;validationToken='';$('sync').disabled=true;$('metrics').innerHTML=[['Doctors',data.doctors.length],['Doctor slots',data.slots.length],['Sheet allocations',data.slots.filter(s=>s.booking_status==='booked').length],['App reservations',data.slots.filter(s=>s.application_status).length]].map(([name,value])=>`<div class="metric"><span>${name}</span><strong>${value}</strong></div>`).join('');const selected=$('department').value;$('department').innerHTML='<option value="">All departments</option>'+data.departments.map(d=>`<option value="${escape(d.departmentId)}">${escape(d.name)}</option>`).join('');$('department').value=selected;doctors();$('patient-list').innerHTML=table(['Patient ID','Name'],data.patients.map(p=>[p.patientId,p.name]));renderDirectory($('locations'),data.directory,data.departments);reservations();$('events').innerHTML=data.events.map(e=>`<article class="entry"><strong>${escape(e.payload.type)}</strong><small>Event ${escape(e.sequence)} / ${escape(e.payload.occurredAt??'')}</small><p>${escape(e.payload.appointmentId??'')}${e.payload.changedSlots!==undefined?'Changed slots: '+escape(e.payload.changedSlots):''}</p></article>`).join('')||'No events yet.';status('Loaded from the Swagat 1.0 database. All displayed hospital/patient data is fictional.');}
+function renderRecentBookings(){
+ const target=$('events');
+ const patients=new Map(data.patients.map(patient=>[String(patient.patientId),patient.name]));
+ const reservations=new Map(data.reservations.map(booking=>[booking.appointment_id,booking]));
+ const slots=new Map(data.slots.map(slot=>[slot.slot_id,slot]));
+ const seen=new Set();
+ const recent=data.events.filter(event=>{
+  const id=event.payload.appointmentId;
+  if(!id||!event.payload.type?.startsWith('appointment.')||seen.has(id))return false;
+  seen.add(id);return true;
+ }).slice(0,3);
+ target.replaceChildren();
+ if(!recent.length){target.innerHTML='<div class="empty-state"><h3>No recent bookings</h3><p>Appointment updates will appear here.</p></div>';return;}
+ for(const event of recent){
+  const {payload}=event;
+  const reservation=reservations.get(payload.appointmentId);
+  const slot=slots.get(reservation?.slot_id);
+  const card=document.createElement('article');card.className='recent-booking';
+  const header=document.createElement('div');header.className='recent-booking-head';
+  const name=document.createElement('strong');name.textContent=patients.get(String(payload.patientId))||'Patient '+(payload.patientId??'unknown');
+  const badge=document.createElement('span');badge.className='badge '+(payload.type==='appointment.cancelled'?'urgent':'');
+  badge.textContent=payload.type==='appointment.cancelled'?'Not confirmed · Cancelled':payload.type==='appointment.rescheduled'?'Confirmed · Rescheduled':'Confirmed';
+  header.append(name,badge);card.append(header);
+  const details=document.createElement('p');
+  details.textContent=slot?[slot.doctor_name,slot.department_name,new Date(slot.start_iso).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST'].join(' · '):'Appointment details unavailable after cancellation';
+  card.append(details);
+  const reference=document.createElement('small');
+  reference.textContent='Reference '+payload.appointmentId+' · Updated '+new Date(payload.occurredAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
+  card.append(reference);target.append(card);
+ }
+}
+async function load(){data=await api('/staff/hospital');$('storage').textContent=data.hospital.name+' / PostgreSQL';$('auth').hidden=true;validationToken='';$('sync').disabled=true;$('metrics').innerHTML=[['Doctors',data.doctors.length],['Doctor slots',data.slots.length],['Sheet allocations',data.slots.filter(s=>s.booking_status==='booked').length],['App reservations',data.slots.filter(s=>s.application_status).length]].map(([name,value])=>`<div class="metric"><span>${name}</span><strong>${value}</strong></div>`).join('');const selected=$('department').value;$('department').innerHTML='<option value="">All departments</option>'+data.departments.map(d=>`<option value="${escape(d.departmentId)}">${escape(d.name)}</option>`).join('');$('department').value=selected;doctors();$('patient-list').innerHTML=table(['Patient ID','Name'],data.patients.map(p=>[p.patientId,p.name]));renderDirectory($('locations'),data.directory,data.departments);reservations();renderRecentBookings();status('Loaded from the Swagat 1.0 database. All displayed hospital/patient data is fictional.');}
 function safe(work){return async()=>{try{await work();}catch(error){status(error.message);}};}
 $('connect').onclick=safe(async()=>{sessionStorage.setItem('swagat1.supervisor',$('token').value.trim());await load();await refreshHandoffs();$('token').value='';});$('refresh').onclick=safe(async()=>{await load();await refreshHandoffs();});
 $('sign-out').onclick=()=>{sessionStorage.removeItem('swagat1.supervisor');location.reload();};
-document.querySelectorAll('[data-view]').forEach(button=>button.onclick=()=>{document.querySelectorAll('.view').forEach(view=>view.hidden=view.id!==button.dataset.view);document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b===button));$('title').textContent=button.textContent;if(button.dataset.view==='reservations')void safe(load)();});
+document.querySelectorAll('[data-view]').forEach(button=>button.onclick=()=>{document.querySelectorAll('.view').forEach(view=>view.hidden=view.id!==button.dataset.view);document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b===button));$('title').textContent=button.textContent;if(['reservations','nursing'].includes(button.dataset.view))void safe(load)();});
 $('date').onchange=roster;$('department').onchange=doctors;$('doctor').onchange=roster;
 $('download').onclick=()=>{if(!data)return status('Connect first.');const url=URL.createObjectURL(new Blob([data.csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='swagat-care-allocations.csv';a.click();URL.revokeObjectURL(url);};
 $('csv').onchange=safe(async()=>{csv=await $('csv').files[0]?.text()??'';validationToken='';$('sync').disabled=true;$('preview').textContent='File loaded. Validate before syncing.';});

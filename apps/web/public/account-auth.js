@@ -1,12 +1,12 @@
 export async function accountRequest(path,{method='GET',body}={}){const response=await fetch(path,{method,credentials:'same-origin',headers:{...(body?{'content-type':'application/json'}:{}),...(window.swagatCsrf?{'x-csrf-token':window.swagatCsrf}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();if(!response.ok)throw Object.assign(new Error(result.message??'Request failed.'),{status:response.status});return result;}
-export async function accountLogout(){try{await accountRequest('/auth/logout',{method:'POST',body:{}});window.swagatCsrf=null;window.swagatAccountUser=null;location.reload();}catch(error){const target=document.querySelector('#status,#queue-status');if(target){target.textContent='Sign-out could not be confirmed. '+error.message;target.setAttribute('role','alert');}}}
+export async function accountLogout(redirectPath){try{await accountRequest('/auth/logout',{method:'POST',body:{}});window.swagatCsrf=null;window.swagatAccountUser=null;if(typeof redirectPath==='string')location.assign(redirectPath);else location.reload();}catch(error){const target=document.querySelector('#status,#queue-status');if(target){target.textContent='Sign-out could not be confirmed. '+error.message;target.setAttribute('role','alert');}}}
 export async function mountAccountAuth({role,container,onSession}){
  let config;try{const response=await fetch('/auth/config');if(!response.ok)return false;config=await response.json();if(config.mode!=='accounts')return false;}catch{return false;}
  window.swagatAccountMode=true;let register=false;
  if(config.demoAccountsEnabled&&!document.querySelector('#shared-demo-banner')){const banner=document.createElement('p');banner.id='shared-demo-banner';banner.className='shared-demo-banner';banner.setAttribute('role','status');banner.textContent='SHARED DEMO · Fictional patient records · Changes are visible to other demo users.';document.body.prepend(banner);}
  const params=new URLSearchParams(location.hash.slice(1));const invitation=params.get('invite')||'';if(invitation){register=true;history.replaceState(null,'',location.pathname+location.search);}
  const roleName={patient:'patient',supervisor:'supervisor',triage:'nurse'}[role];
- const signOut=document.querySelector(role==='triage'?'#nurse-clear':'#sign-out');if(signOut)signOut.onclick=accountLogout;
+ const signOut=document.querySelector(role==='triage'?'#nurse-clear':'#sign-out');if(signOut)signOut.onclick=()=>accountLogout();
  if(signOut&&container.contains(signOut))container.after(signOut);
  if(role==='patient'){const status=document.querySelector('#status');if(status)status.textContent='Sign in or create an account to manage your own appointments.';}
  function render(){
