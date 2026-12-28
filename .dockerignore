@@ -1,0 +1,11 @@
+**/node_modules
+.git
+.env
+.env.*
+!.env.example
+.local
+tmp
+output
+coverage
+**/__pycache__
+**/*.log

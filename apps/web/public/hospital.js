@@ -1,8 +1,10 @@
+import {mountAccountAuth,installAccountManagement} from './account-auth.js';
 let data=null,csv='',validationToken='',handoffs=[];
 const $=id=>document.getElementById(id),escape=text=>String(text??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const clock=iso=>new Date(iso).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'});
 function status(message){$('status').textContent=message;}
-async function api(path,body){const response=await fetch('/v1'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+sessionStorage.getItem('swagat1.supervisor'),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();if(!response.ok)throw new Error(result.message??'Request failed.');return result;}
+document.querySelector('header').append($('sign-out'));
+async function api(path,body){const response=await fetch('/v1'+path,{method:body?'POST':'GET',headers:{...(window.swagatAccountMode?{}:{Authorization:'Bearer '+sessionStorage.getItem('swagat1.supervisor')}),...(window.swagatCsrf?{'x-csrf-token':window.swagatCsrf}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();if(!response.ok)throw new Error(result.message??'Request failed.');return result;}
 function nurseName(id){return data?.nurses?.find(n=>n.staffId===id)?.name??id??'Unassigned';}
 function renderCallLifecycle(item) {
  if (!item.browserStartedAt) return '<small>Phone transfer outcome unavailable in this view.</small>';
@@ -38,3 +40,4 @@ $('validate').onclick=safe(async()=>{validationToken='';$('sync').disabled=true;
 $('sync').onclick=safe(async()=>{if(!validationToken)return;const token=validationToken;validationToken='';$('sync').disabled=true;const result=await api('/staff/schedule/sync',{csv,validationToken:token});await load();$('preview').textContent=`Synced ${result.changedSlots} changes. Patient/voice API availability now reflects these allocations.`;});
 if(sessionStorage.getItem('swagat1.supervisor'))void safe(async()=>{await load();await refreshHandoffs();})();
 setInterval(()=>{if(data&&sessionStorage.getItem('swagat1.supervisor')&&!document.hidden)void refreshHandoffs().catch(()=>{$('call-status').textContent='Could not refresh handoffs. Last loaded records are retained.';});},5000);
+void mountAccountAuth({role:'supervisor',container:$('auth'),onSession:async()=>{await load();await refreshHandoffs();installAccountManagement();}});

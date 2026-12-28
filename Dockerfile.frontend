@@ -1,0 +1,19 @@
+FROM node:24-alpine
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package*.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY apps/phone-agent/package.json apps/phone-agent/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
+RUN npm ci --omit=dev --ignore-scripts
+COPY apps/web ./apps/web
+COPY apps/api ./apps/api
+COPY packages/contracts ./packages/contracts
+COPY fixtures ./fixtures
+COPY scripts/check-frontend.mjs ./scripts/check-frontend.mjs
+RUN npm run build
+USER node
+ENV PORT=8080
+EXPOSE 8080
+CMD ["npm", "start"]

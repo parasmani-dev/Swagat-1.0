@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { slotEligibility, publicSlot } from '../hospital/slot-eligibility.mjs';
 import { hashToken } from './postgres-access.mjs';
+import { saveMetaDelivery } from './meta-whatsapp-delivery.mjs';
+import {transaction} from '../hospital/synthetic-adapter.mjs';
 import { diagnosticOrders, diagnosticSlots, scenarios, hospitalFixture } from '../hospital/synthetic-fixtures.mjs';
 import { emitAppointmentEvent,patientAllocationConflict } from '../hospital/synthetic-adapter.mjs';
 import { reconcileReviewApproval } from '../hospital/report-delay-notifications.mjs';
@@ -34,6 +36,8 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./004-report-delay.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./005-cancellation.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./006-appointment-notifications.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./008-meta-whatsapp-delivery.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./009-pending-notifications.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./015-patient-pin.sql', import.meta.url), 'utf8'));
     await setup.query('INSERT INTO swagat_slots (slot_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING', [[...slots, ...diagnosticSlots].map(slot => slot.slotId)]);
     for (const patient of patients) {
@@ -119,6 +123,10 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       const slot = slots.find(item => item.slotId === body.slotId);
       if (slot?.departmentId === 'emergency-doctors') reject(409, 'SLOT_UNAVAILABLE', 'Emergency duty shifts cannot be booked.');
       if (slotEligibility(slot, clock()) !== 'available') reject(409, 'SLOT_UNAVAILABLE', 'Choose another slot.');
+      if(existing){
+        const original=slots.find(item=>item.slotId===existing.slotId);
+        if(!original || original.doctorId!==slot.doctorId || original.serviceId!==slot.serviceId)reject(409,'DOCTOR_MISMATCH','Choose a new time with the same doctor and service.');
+      }
       const result = {
         appointmentId: existing?.appointmentId ?? null, patientId: actor.id,
         slotId: body.slotId, status: existing?.status ?? 'CONFIRMED',
@@ -239,10 +247,18 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     },
     async recordNotificationDelivery({ body }) {
       try {
-        const { rows } = await pool.query(`INSERT INTO swagat_receipts (event_id, status) VALUES ($1, $2)
-          ON CONFLICT (event_id) DO UPDATE SET status = CASE WHEN swagat_receipts.status = 'DELIVERED'
-          THEN 'DELIVERED' ELSE EXCLUDED.status END RETURNING event_id AS "eventId", status`, [body.eventId, body.status]);
-        return rows[0];
+        if(body.messageId)return await transaction(pool,db=>saveMetaDelivery(db,body));
+        return await transaction(pool, async db => {
+          const { rows } = await db.query(`INSERT INTO swagat_receipts (event_id, status) VALUES ($1, $2)
+            ON CONFLICT (event_id) DO UPDATE SET status = CASE WHEN swagat_receipts.status IN ('DELIVERED','READ')
+            THEN swagat_receipts.status ELSE EXCLUDED.status END RETURNING event_id AS "eventId", status`, [body.eventId, body.status]);
+          // An explicitly rejected send can be retried after a short backoff.
+          if (body.status === 'FAILED' && rows[0].status === 'FAILED') {
+            await db.query("UPDATE swagat_appointment_notification_claims SET claim_until=now()+interval '30 seconds' WHERE event_id=$1", [body.eventId]);
+            await db.query("UPDATE swagat_report_delay_notifications SET claim_until=now()+interval '30 seconds' WHERE event_id=$1 AND callback_case_id IS NULL", [body.eventId]);
+          }
+          return rows[0];
+        });
       } catch (error) {
         if (error.code === '23503') reject(404, 'NOT_FOUND', 'Event unavailable.');
         throw error;

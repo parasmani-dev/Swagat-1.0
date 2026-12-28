@@ -1,0 +1,77 @@
+# Swagat account-backed deployment on Neon
+
+Neon hosts PostgreSQL. Deploy the Node application separately on your application host. Both accounts and hospital operations use the same database; the browser never connects directly to Neon.
+
+## Application configuration
+
+Use Node 24.22.3 or newer.
+
+```sh
+npm ci --omit=dev
+npm run build
+npm start
+```
+
+Set these private host environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon PostgreSQL connection string. Use the direct endpoint for this persistent Node service and startup migrations, with `sslmode=verify-full&channel_binding=require`. |
+| `APP_ORIGIN` | Exact public HTTPS origin, e.g. `https://your-app.example`, without a path. Used to validate account requests and issue Secure cookies. |
+| `SUPERVISOR_SETUP_CODE` | Random secret of at least 32 characters, used once to create the first supervisor. Never put it in browser code, a committed file, or an invitation URL. |
+| `NODE_ENV` | `production` |
+| `PORT` | Usually supplied by the application host. |
+| `SWAGAT_RECEPTION_PHONE` | Optional display value; default `080 4027 0332`. It remains inactive. |
+| `SWAGAT_DEMO_CLOCK` | Optional synthetic-demo scheduling time: `2026-12-27T00:00:00Z`. Omit for real-time scheduling. |
+
+See [Neon connection methods](https://neon.com/docs/connect/choose-connection), [connection security](https://neon.com/docs/connect/connect-securely), and [pooling limitations](https://neon.com/docs/connect/connection-pooling). This app uses `pg` with a bounded five-connection pool and does not disable certificate verification. The default deployment uses the `public` schema with `swagat_` table prefixes. Use the same Neon database/branch on restart; changing the URL to another branch selects different records.
+
+`render.neon.yaml` defines the application service with an external Neon connection; it does not provision Neon or request voice credentials. `render.frontend.yaml` remains available for a frontend-only preview. The existing notification service remains separate under `npm run start:integrated` and is not started by this stack.
+
+## First supervisor and later accounts
+
+1. Open `/reception`, choose **Create an account**, and enter name, email, a password of 12–128 characters and the setup code.
+2. A fresh account database requires the setup code; startup fails with a configuration error before opening a listener if it is missing. After the first supervisor exists, that code can no longer create another account. Remove the setup code from your host environment after onboarding if desired; later restarts do not require it.
+3. In reception, open **Account access** to invite another supervisor, a nurse from the dataset, or an existing patient. Confirm the recipient's identity before issuing access.
+4. Invitations are tied to an email and role, expire after 24 hours and can be consumed once. The private token is in the URL fragment, not the server request URL. Share links privately.
+5. Nurses use `/nurse`. Their account is tied to the chosen nurse staff ID and can access only that nurse's assigned cases.
+
+Patients can register at `/patient` with name, email, password, mobile and date of birth. Self-registration creates a **new** patient row and numeric ID in `swagat_patients`; it does not claim somebody else's seeded record by guessing an ID, phone or date of birth. Access to a seeded/existing patient's record requires a supervisor-issued patient invitation. A new patient does not receive fabricated clinical orders or appointment history.
+
+Patients can book, reschedule and cancel ordinary consultations. Rescheduling lists available times with the same doctor, asks for confirmation of the old and new time, preserves the appointment reference and uses an idempotency key for safe retries. The old slot is released only when the move commits. Slot conflicts leave the current appointment unchanged. Linked diagnostic reviews continue to use their existing order/approval workflow.
+
+Login uses email and password. Passwords are hashed using Node's scrypt implementation with a unique random salt. Sessions are random opaque tokens stored hashed in PostgreSQL, delivered only in HttpOnly, Secure, SameSite cookies. Mutations check the configured origin and a per-session CSRF token. Login/registration/invitation requests are rate limited in PostgreSQL. Role and patient ownership checks run on the server independently of visible navigation. Logout revokes the active session. Sessions expire after one hour and survive an application restart within that period.
+
+The deployed account gateway does not accept fixture staff tokens or the old `123456` challenge flow. No shared demo password is installed. No password or session bearer token is saved in localStorage. Email is a sign-in identifier; email ownership verification and email-based password recovery are **not** provided without a separately configured delivery workflow. Establish those processes before a real-patient pilot.
+
+## Dataset and availability
+
+The tested Care backend from PR #9 is now included in this checkout. Deployment no longer relies on a sibling PR checkout. The seed comprises 16 doctors, 3,162 canonical roster slots, hospital directory records, fictional patients and existing diagnostic examples. Startup runs idempotent database migrations and inserts only missing seed records. It does not clear accounts, reset existing allocations or overwrite patient bookings. Registration advances the existing numeric patient ID sequence.
+
+The seed timetable uses fixed dates. For a repeatable demo after those dates, configure `SWAGAT_DEMO_CLOCK`; the patient UI uses the same reference time for upcoming/history presentation. Account/session expiry continues using actual database time. This is a synthetic rehearsal setting, not a clinical scheduling clock. For a new real date range, publish a reviewed canonical roster rather than changing identity/date columns through the allocation editor.
+
+Existing doctor availability supports CSV download, validation and sync. A future external Excel connector must write through this same validated API; see [Slot integration plan](SLOT-INTEGRATION.md). No external sheet, OAuth account or synchronization worker is connected now.
+
+## Calling
+
+Phone `080 4027 0332` is display-only. There are no active `tel:` actions. Browser calling has a dedicated preview with disabled Start/End controls. No microphone, voice WebSocket, phone provider or message worker starts, even if provider credentials are present.
+
+## Checks and local rehearsal
+
+```sh
+npm run build
+npm run test:frontend
+npm run test:frontend:browser
+# Point this at a test database, not a live production branch:
+npm run test:accounts
+npm run test:accounts:browser
+npm test
+```
+
+PostgreSQL tests use isolated temporary schemas selected through `TEST_DATABASE_URL`; some legacy migration tests also create and remove their own temporary test database. Use a dedicated Neon development branch or local PostgreSQL, not a branch serving actual patients.
+
+For this workstation only, `npm run dev:accounts` starts local PostgreSQL and the application on port 4211. The initial setup code is in ignored `.local/first-supervisor-setup-code`. This helper uses the workstation's existing embedded PostgreSQL installation; deployment does not depend on it.
+
+The account/API and browser flows were verified against local PostgreSQL. A real Neon connection and deployed HTTPS cookie/origin behavior must be smoke-tested with your supplied host settings. No external deployment or Neon database mutation was performed by this implementation.
+
+The complete merged Node suite passed all 76 tests, including bounded retention of expired authentication rate-limit buckets, server-side rejection of cross-doctor rescheduling, notification stream isolation and safe retry behavior for rejected versus uncertain Meta appointment and report sends. Account browser checks passed registration, invitations, booking, rescheduling, keeping the current slot, conflict and empty-slot feedback, reload persistence and logout/login at three widths. The credential-free deployment UI passed 60 viewport/theme combinations. A clean production-only installation was also checked without development dependencies or a sibling backend checkout.

@@ -3,14 +3,33 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24.22.3" },
-  "workspaces": ["apps/*", "packages/*"],
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "node --env-file-if-exists=.env --watch apps/api/server.mjs",
+    "dev:connected": "node scripts/dev-connected.mjs",
+    "dev:accounts": "node scripts/dev-accounts.mjs",
+    "test:accounts": "node --test tests/accounts.test.mjs",
+    "test:accounts:browser": "node tests/accounts-browser.cjs",
+    "start": "node apps/web/frontend-server.mjs",
+    "start:integrated": "node apps/web/render-server.mjs",
+    "build": "node scripts/check-frontend.mjs",
+    "test:frontend": "node --test tests/frontend-deployment.test.mjs",
+    "test:frontend:browser": "node tests/deployment-pages.cjs",
+    "dev": "node --watch apps/api/server.mjs",
     "dev:phone": "node --watch apps/phone-agent/server.mjs",
-    "dev:web": "node --env-file-if-exists=.env --watch apps/web/server.mjs",
+    "dev:web": "node --watch apps/web/server.mjs",
+    "dev:whatsapp-webhook": "node --env-file-if-exists=.env apps/web/meta-webhook-server.mjs",
+    "dev:appointment-notifications": "node --env-file-if-exists=.env apps/web/report-delay-loop.mjs --appointments",
     "dev:report-notifications": "node apps/web/report-delay-loop.mjs",
     "contracts": "node packages/contracts/export-openapi.mjs",
     "test": "node --import ./tests/support/legacy-fixture.mjs --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1"
   }
 }

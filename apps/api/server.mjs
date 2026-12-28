@@ -390,6 +390,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       return item;
     },
     listNotificationEvents: () => events,
+    listPendingNotificationEvents({url}){const kind=url.searchParams.get('kind');if(!['appointments','reports'].includes(kind))reject(400,'INVALID_INPUT','Choose appointments or reports.');return events.filter(event=>(kind==='reports'?event.type==='report.delayed':event.type.startsWith('appointment.')));},
     getAppointmentNotificationRoute({ params }) { return appointmentNotificationRoute(params.eventId); },
     claimAppointmentNotification({ params }) {
       const route = appointmentNotificationRoute(params.eventId);
@@ -412,6 +413,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       return { whatsappOptIn: patient.whatsappOptIn };
     },
     recordNotificationDelivery({ body }) {
+      if(body.messageId)reject(503,'POSTGRES_REQUIRED','Meta delivery tracking requires PostgreSQL mode.');
       if (!events.some(event => event.eventId === body.eventId)) reject(404, 'NOT_FOUND', 'Event unavailable.');
       if (receipts.get(body.eventId)?.status === 'DELIVERED') return receipts.get(body.eventId);
       receipts.set(body.eventId, body);
@@ -575,7 +577,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   });
 }
 
-export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now(), patientPin = false } = {}) {
+export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now(), patientPin = false, authenticateSession } = {}) {
   const { createPostgresScheduling } = await import('./persistence/postgres-scheduling.mjs');
   const { createPostgresAccess, createDemoVerificationProvider } = await import('./persistence/postgres-access.mjs');
   if (!pool && !connectionString) throw new Error('DATABASE_URL is required');
@@ -594,16 +596,25 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
     const adapter = createSyntheticHospitalAdapter(pool, [...fixture.slots, ...diagnosticSlots], clock);
     const scheduling = await createPostgresScheduling(pool, fixture.slots, fixture.patients, staff, adapter, reject, clock);
+    if(authenticateSession)access.authenticate=async(token,role)=>{const actor=await authenticateSession(token,role);if(!actor)reject(403,'FORBIDDEN','This account cannot perform the action.');return actor;};
     const diagnostics = createDiagnosticScheduling(pool, adapter, diagnosticSlots, reject, clock, fixture.slots);
     const { createReportDelayNotifications } = await import('./hospital/report-delay-notifications.mjs');
     const reportDelays = createReportDelayNotifications(pool, reject);
     const { createAppointmentNotifications } = await import('./persistence/appointment-notifications.mjs');
     const appointmentNotifications = createAppointmentNotifications(pool, reject);
+    const { createMetaDeliveryHandler } = await import('./persistence/meta-whatsapp-delivery.mjs');
+    appointmentNotifications.recordMetaWhatsAppStatus = createMetaDeliveryHandler(pool);
+    async function listPendingNotificationEvents({ url }) {
+      const kind = url.searchParams.get('kind');
+      if (kind === 'appointments') return appointmentNotifications.pendingAppointments();
+      if (kind === 'reports') return reportDelays.pendingReports();
+      reject(400, 'INVALID_INPUT', 'Choose appointments or reports.');
+    }
     const {createScheduleAllocations}=await import('./hospital/schedule-allocations.mjs');
     const sheet=createScheduleAllocations(pool,reject);
     const { createPostgresPin } = await import('./persistence/postgres-pin.mjs');
     const pin = patientPin ? createPostgresPin(pool, scheduling, reject) : undefined;
-    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications, ...sheet, pin }, mode: 'postgres', patientPin });
+    const server = createMockApi({ scheduling: { ...scheduling, ...access, ...diagnostics, ...reportDelays, ...appointmentNotifications, listPendingNotificationEvents, ...sheet, pin }, mode: 'postgres', patientPin });
     if (ownedPool) server.once('close', () => pool.end());
     return server;
   } catch (error) {

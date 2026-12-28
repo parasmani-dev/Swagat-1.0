@@ -129,14 +129,15 @@ test('demo staff routes require opt-in and reflect assignment, acceptance and no
 
 test('reception PIN recovery invalidates portal access and rejects the old PIN', async t => {
   const backend = await start(t, createMockApi({ patientPin: true }));
-  const web = await start(t, createWebServer({ patientBaseUrl: backend + '/v1', supervisorApi: () => [] }));
+  const web = await start(t, createWebServer({ patientApiOrigin: backend }));
   const post = (url, body, headers = {}) => fetch(url, {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
   const patientId = '100001';
   const mobile = '+12025550101';
   const pin = '864207';
-  const authorize = () => post(web + '/staff/pin-setup', { patientId, mobile });
+  assert.equal((await post(web + '/staff/pin-setup', {patientId,mobile})).status,405);
+  const authorize = () => post(backend + '/internal/reception/pin-setup', { patientId, mobile }, {authorization:'Bearer mock-supervisor'});
   const login = () => post(web + '/patient-api/verification/pin', { patientId, pin });
   assert.equal((await authorize()).status, 200);
   const enrollment = await post(backend + '/internal/phone/enroll', { patientId, mobile, pin }, {
@@ -226,7 +227,7 @@ test('phone rate limiter blocks repeated callers within its window', () => {
 
 test('patient portal serves the installable shell and shared client surface', async t => {
   const origin = await start(t, createWebServer());
-  const page = await fetch(origin + '/');
+  const page = await fetch(origin + '/patient');
   assert.equal(page.status, 200);
   assert.match(await page.text(), /Swagat patient portal/);
   const manifest = await fetch(origin + '/manifest.json');

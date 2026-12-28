@@ -4,24 +4,28 @@ let session;
 let challengeId;
 let pinMode = false;
 let diagnostics = false;
+let referenceTime=null;
+const appointmentNow=()=>referenceTime??Date.now();
 const auth = document.querySelector('#auth-card');
 const form = document.querySelector('#sign-in');
 const patientId = document.querySelector('#patient-id');
 const code = document.querySelector('#verification-code');
 const submit = document.querySelector('#submit');
 const signOut = document.querySelector('#sign-out');
+export {api,loadAppointments};
 async function api(path, options = {}) {
   const response = await fetch(apiOrigin + path, {
     ...options,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     headers: {
       ...(options.body ? { 'content-type': 'application/json' } : {}),
-      ...(session ? { authorization: 'Bearer ' + session.accessToken } : {}),
+      ...(session?.accessToken ? { authorization: 'Bearer ' + session.accessToken } : {}),
+      ...(window.swagatCsrf?{'x-csrf-token':window.swagatCsrf}:{}),
       ...options.headers,
     },
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.message || 'Request failed');
+  if (!response.ok) throw Object.assign(new Error(data.message || 'Request failed'),{status:response.status,code:data.code});
   return data;
 }
 function showError(error) { status.hidden = false; status.textContent = error.message; status.className = 'notice error'; }
@@ -34,6 +38,41 @@ const refresh = document.querySelector('#refresh-appointments');
 const indiaTime = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'Asia/Kolkata', dateStyle: 'long', timeStyle: 'short',
 });
+
+function consultationRescheduler(appointment,doctor,current){
+ const open=document.createElement('button');open.type='button';open.className='secondary';open.textContent='Reschedule appointment';
+ const panel=document.createElement('form');panel.className='reschedule-panel';panel.hidden=true;
+ const heading=document.createElement('h3');heading.textContent='Choose a new appointment time';
+ const description=document.createElement('p');description.textContent='Available times with '+(doctor?.name??'your current doctor')+'. Your existing appointment stays booked until the new time is confirmed.';
+ const progress=document.createElement('p');progress.className='reschedule-status';progress.setAttribute('role','status');
+ const error=document.createElement('p');error.className='account-message';error.setAttribute('role','alert');
+ const label=document.createElement('label');label.textContent='New appointment time';
+ const choice=document.createElement('select');choice.id='reschedule-slot-'+appointment.appointmentId;choice.required=true;label.htmlFor=choice.id;
+ const actions=document.createElement('div');actions.className='appointment-actions';
+ const confirm=document.createElement('button');confirm.type='submit';confirm.textContent='Confirm new time';confirm.disabled=true;
+ const reload=document.createElement('button');reload.type='button';reload.className='secondary';reload.textContent='Refresh available times';
+ const close=document.createElement('button');close.type='button';close.className='secondary';close.textContent='Keep current appointment';
+ actions.append(confirm,reload,close);panel.append(heading,description,progress,label,choice,error,actions);
+ let rows=[],busy=false,requestKey=null,keySlot=null,revision=0;
+ const active=()=>current===session&&panel.isConnected&&!panel.hidden;
+ async function available(){
+  if(busy)return;const version=++revision;error.textContent='';progress.textContent='Checking available times…';confirm.disabled=true;reload.disabled=true;choice.disabled=true;
+  try{const slots=await api('/slots?doctorId='+encodeURIComponent(appointment.slot.doctorId));if(!active()||version!==revision)return;rows=slots.filter(slot=>slot.slotId!==appointment.slotId&&slot.doctorId===appointment.slot.doctorId&&Date.parse(slot.startsAt)>appointmentNow());
+   const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Select a new time';choice.replaceChildren(placeholder,...rows.map(slot=>{const option=document.createElement('option');option.value=slot.slotId;option.textContent=indiaTime.format(new Date(slot.startsAt))+' India time';return option;}));
+   progress.textContent=rows.length?'Select a time, then review and confirm the change.':'No alternative times are available for this doctor. Your current appointment is unchanged.';choice.disabled=!rows.length;
+  }catch(reason){if(active()&&version===revision){progress.textContent='Your current appointment is unchanged.';error.textContent=reason.message;}}finally{if(version===revision)reload.disabled=false;}
+ }
+ open.onclick=()=>{panel.hidden=!panel.hidden;open.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)void available();};open.setAttribute('aria-expanded','false');open.setAttribute('aria-controls','reschedule-'+appointment.appointmentId);panel.id='reschedule-'+appointment.appointmentId;
+ choice.onchange=()=>{confirm.disabled=!choice.value;error.textContent='';};reload.onclick=()=>void available();close.onclick=()=>{if(busy)return;revision++;panel.hidden=true;open.setAttribute('aria-expanded','false');open.focus();};
+ panel.onsubmit=async event=>{event.preventDefault();if(!active()||busy)return;const target=rows.find(slot=>slot.slotId===choice.value);if(!target)return;
+  if(!window.confirm('Move your appointment with '+(doctor?.name??'your doctor')+' from '+indiaTime.format(new Date(appointment.slot.startsAt))+' to '+indiaTime.format(new Date(target.startsAt))+' India time?'))return;
+  if(keySlot!==target.slotId){requestKey=crypto.randomUUID();keySlot=target.slotId;}busy=true;confirm.disabled=true;reload.disabled=true;close.disabled=true;choice.disabled=true;open.disabled=true;error.textContent='';progress.textContent='Confirming the new appointment time…';
+  try{await api('/appointments/'+encodeURIComponent(appointment.appointmentId)+'/reschedule',{method:'POST',headers:{'idempotency-key':requestKey},body:{slotId:target.slotId,confirmedByPatient:true}});if(current===session){await loadAppointments();status.textContent='Appointment rescheduled. Your original appointment reference is unchanged.';}}
+  catch(reason){if(active()){progress.textContent=reason.status===409?'Availability changed. Refresh available times before trying again.':'The change could not be confirmed. Retry the same time to check the result safely.';error.textContent=reason.message;if(reason.status!==409)confirm.disabled=false;}}
+  finally{busy=false;reload.disabled=false;close.disabled=false;choice.disabled=false;open.disabled=false;}
+ };
+ return {button:open,panel};
+}
 
 async function visitCard(order, appointments, current, doctors) {
   const card = document.createElement('article');
@@ -61,7 +100,7 @@ async function visitCard(order, appointments, current, doctors) {
   } else if (!order.scan || order.reviewNeedsReschedule) {
     const path = '/diagnostic-orders/' + encodeURIComponent(order.orderId);
     const existing = appointments.filter(row => row.kind === 'CONSULTATION' && row.status === 'CONFIRMED'
-      && Date.parse(row.slot.startsAt) > Date.now());
+      && Date.parse(row.slot.startsAt) > appointmentNow());
     const options = !order.scan && existing.length
       ? (await Promise.all(existing.map(async row => {
         const choices = await api(path + '/visit-options?appointmentId=' + encodeURIComponent(row.appointmentId));
@@ -120,7 +159,7 @@ async function loadAppointments() {
     visits.forEach((card, index) => {
       const order = orders[index];
       const past = order.review && (order.review.status === 'CANCELLED' ||
-        appointments.some(row => row.appointmentId === order.review.appointmentId && Date.parse(row.slot.startsAt) <= Date.now()));
+        appointments.some(row => row.appointmentId === order.review.appointmentId && Date.parse(row.slot.startsAt) <= appointmentNow()));
       (past ? historyList : list).append(card);
     });
     appointments.sort((a, b) => Date.parse(a.slot.startsAt) - Date.parse(b.slot.startsAt));
@@ -130,6 +169,7 @@ async function loadAppointments() {
       const department = departments.find(item => item.departmentId === doctor?.departmentId);
       const card = document.createElement('article');
       card.className = 'card';
+      card.dataset.appointmentId=appointment.appointmentId;
       const title = document.createElement('h2');
       title.textContent = doctor?.name ?? appointment.kind;
       const time = document.createElement('time');
@@ -140,8 +180,9 @@ async function loadAppointments() {
       const state = document.createElement('strong');
       state.textContent = appointment.status;
       card.append(title, time, details, state);
-      const upcoming = appointment.status !== 'CANCELLED' && Date.parse(time.dateTime) > Date.now();
+      const upcoming = appointment.status !== 'CANCELLED' && Date.parse(time.dateTime) > appointmentNow();
       if (appointment.status === 'CONFIRMED' && upcoming) {
+        const reschedule=consultationRescheduler(appointment,doctor,current);
         const cancel = document.createElement('button');
         cancel.textContent = 'Cancel appointment';
         cancel.addEventListener('click', async () => {
@@ -162,20 +203,10 @@ async function loadAppointments() {
             cancel.disabled = false;
           }
         });
-        const call = document.createElement('a');
-        call.href = 'tel:08040270332';
-        call.textContent = 'Call agent to cancel · 080 402 70332';
         const actions = document.createElement('div');
         actions.className = 'appointment-actions';
-        actions.append(cancel, call);
-        const instructions = document.createElement('p');
-        instructions.textContent = pinMode ? 'Check the appointment details and say yes to confirm cancellation.' :
-          `The agent cancels a matching appointment immediately. Check the details before saying “Cancel my appointment with ${title.textContent} on ${time.textContent}.” Then refresh appointments.`;
-        if (pinMode || session.patientId === '100001') {
-          card.append(actions, instructions);
-        } else {
-          card.append(cancel);
-        }
+        actions.append(reschedule.button,cancel);
+        card.append(actions,reschedule.panel);
       }
       (upcoming ? list : historyList).append(card);
     }
@@ -195,8 +226,15 @@ async function loadAppointments() {
 
 refresh.addEventListener('click', loadAppointments);
 submit.disabled = true;
-fetch('/patient-mode').then(response => response.json()).then(mode => {
+fetch('/patient-mode').then(response => response.json()).then(async mode => {
   if (mode.message) throw new Error(mode.message);
+  if(mode.authMode==='accounts'){
+    referenceTime=mode.referenceTime?Date.parse(mode.referenceTime):null;
+    diagnostics=true;
+    const {mountAccountAuth}=await import('./account-auth.js');
+    await mountAccountAuth({role:'patient',container:auth,onSession:async user=>{session={patientId:user.patientId};auth.hidden=true;signOut.hidden=false;await loadAppointments();}});
+    return;
+  }
   pinMode = mode.patientPin;
   diagnostics = mode.diagnostics;
   if (pinMode) {
@@ -240,6 +278,7 @@ form.addEventListener('submit', async event => {
 });
 
 signOut.addEventListener('click', () => {
+  if(window.swagatAccountMode)return;
   session = undefined;
   historyList.replaceChildren();
   history.hidden = true;

@@ -142,6 +142,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   await invoke('updateNotificationConsent', { params: { patientId: '100001' }, token: one, body: { whatsappOptIn: true } });
   await invoke('getMessagingConsent', { token: two });
   await invoke('updateMessagingConsent', { token: two, body: { whatsappOptIn: false, smsOptIn: false } });
+  await invoke('listPendingNotificationEvents', { token: service, query: { kind: 'appointments' } });
   const initialEvents = await invoke('listNotificationEvents', { token: service });
   const cancellation = initialEvents.find(event => event.type === 'appointment.cancelled');
   await invoke('getAppointmentNotificationRoute', { params: { eventId: cancellation.eventId }, token: service });
@@ -188,6 +189,7 @@ test('every PostgreSQL /v1 OpenAPI operation accepts a documented request and re
   await invoke('listNotificationEvents', { token: service });
   await invoke('listSlots', { query: { doctorId: '' }, expected: 400 });
   await invoke('getNotificationConsent', { params: { patientId: 'invalid' }, token: service, expected: 400 });
+  await invoke('recordMetaWhatsAppStatus',{token:service,body:{messageId:'contract-status-message',status:'SENT'}});
   assert.deepEqual([...successful].sort(), [...operations.keys()].sort(), 'Every operation must succeed at least once');
   assert.equal(authChecked.size, [...operations.values()].filter(item => item.operation.security).length);
   assert.equal(invalidChecked.size, [...operations.values()].filter(item => item.operation.requestBody).length);

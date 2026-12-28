@@ -18,7 +18,7 @@ test('patient registration, PIN and booking survive a PostgreSQL API restart', {
   const close = server => new Promise(resolve => server.close(resolve));
   let api = await createPostgresApi({ pool: db, patientPin: true });
   const origin = await listen(api);
-  const web = createWebServer({ patientBaseUrl: origin + '/v1', supervisorApi: () => [] });
+  const web = createWebServer({ patientApiOrigin: origin });
   const portal = await listen(web);
   t.after(async () => {
     await close(web);
@@ -42,7 +42,8 @@ test('patient registration, PIN and booking survive a PostgreSQL API restart', {
    assert.deepEqual(attempts.map(result => result.status).sort(), [201, 409]);
    const { patientId } = await attempts.find(result => result.ok).json();
    assert.equal((await register({ ...details, dateOfBirth: '1995-03-15' }, service)).status, 409);
-  const recovered = await post(portal + '/staff/recover-id', { mobile: details.mobile, dateOfBirth: details.dateOfBirth });
+  assert.equal((await fetch(portal + '/staff/recover-id', {method:'POST'})).status, 405);
+  const recovered = await post(origin + '/internal/reception/recover-id', { mobile: details.mobile, dateOfBirth: details.dateOfBirth }, {authorization:'Bearer mock-supervisor'});
   assert.deepEqual(recovered, { patientId });
   const pin = '864207';
   const phone = await post(origin + '/internal/phone/enroll', { patientId, pin, mobile: details.mobile },

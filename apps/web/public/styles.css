@@ -6,3 +6,4 @@
 #appointment-list article { margin-top: 12px; }
 #appointments { margin-top: 20px; }
 .grid[hidden] { display: none; }
+select{display:block;width:100%;margin-top:6px;padding:11px;border:1px solid #bac8d8;border-radius:8px;font:inherit;background:white;color:inherit}.card summary{cursor:pointer}.card details{margin-block:16px}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #17675c;outline-offset:3px}button:disabled{opacity:.55;cursor:not-allowed}.card time,.card strong+button{margin-block:12px}.card .slot{white-space:normal;text-align:left}[role="alert"]{color:#a03243}
