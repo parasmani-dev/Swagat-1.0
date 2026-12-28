@@ -9,6 +9,7 @@ function wrap(name,items){
  const view=document.createElement('section');
  view.className='patient-page';
  view.dataset.patientPage=name;
+ view.hidden=true;
  view.setAttribute('aria-label',titles[name]);
  for(const item of items)if(item)view.append(item);
  dashboard.append(view);
@@ -40,7 +41,7 @@ navigation.addEventListener('click',event=>{
  const link=event.target.closest('a');
  if(!link)return;
  const page=Object.keys(links).find(key=>links[key]===link.getAttribute('href'));
- if(page){event.preventDefault();history.replaceState(null,'',links[page]);navigate(page);}
+ if(page){event.preventDefault();if(location.hash!==links[page])history.pushState(null,'',links[page]);navigate(page);}
 });
 window.addEventListener('hashchange',fromHash);
 fromHash();

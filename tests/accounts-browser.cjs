@@ -55,8 +55,24 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   for(const [page,other,own] of [[supervisor,'/patient','/reception'],[patient,'/nurse','/patient'],[nurse,'/reception','/nurse']]){
     await page.goto(origin+other);
     assert.equal(new URL(page.url()).pathname,own);
+    await page.getByRole('button',{name:'Sign out and choose a workspace'}).waitFor();
     assert.equal(await page.locator('.ds-switch,[aria-label="Other workspaces"]').count(),0);
   }
+  await supervisor.locator('[data-view=reservations]').click();
+  let continueSession;
+  const holdSession=new Promise(resolve=>{continueSession=resolve;});
+  await supervisor.route('**/auth/me',async route=>{await holdSession;await route.continue();},{times:1});
+  const checkingSession=supervisor.waitForRequest(request=>new URL(request.url()).pathname==='/auth/me');
+  try{
+    await supervisor.reload({waitUntil:'domcontentloaded'});
+    await checkingSession;
+    assert(await supervisor.locator('#auth').isHidden());
+    assert.equal(await supervisor.locator('.account-form').count(),0);
+    assert.equal(await supervisor.locator('.view:visible').count(),0);
+  } finally {continueSession();}
+  await supervisor.locator('html:not(.session-pending)').waitFor({state:'attached'});
+  assert.equal(await supervisor.locator('.view:visible').count(),1);
+  assert(await supervisor.locator('#reservations').isVisible());
   await pool.query("INSERT INTO swagat_escalations(case_id,call_id,priority,summary,status) VALUES('browser-test-case','browser-test-call','EMERGENCY','Browser test handoff','OPEN')");
   await supervisor.locator('.handoff-alert strong').getByText(/New triage request/).waitFor();
   await supervisor.locator('[data-view=calls]').click();
@@ -69,12 +85,20 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await nurse.getByRole('button',{name:'Accept request'}).click();
   await nurse.locator('.handoff-alert').waitFor({state:'hidden'});
   let checks=0;for(const p of [supervisor,patient,nurse])for(const width of [1440,834,390]){await p.setViewportSize({width,height:900});assert(!await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),`${p.url()} overflow at ${width}`);checks++;}
-  await patient.setViewportSize({width:1440,height:1000});await patient.locator('.ds-sidebar .ds-sign-out').click();await patient.getByRole('button',{name:'Sign in',exact:true}).waitFor();await patient.getByLabel('Patient ID').fill(patientId);await patient.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await patient.getByRole('button',{name:'Sign in',exact:true}).click();await patient.locator('#auth-card').waitFor({state:'hidden'});
+  await patient.setViewportSize({width:1440,height:1000});await patient.locator('.ds-sidebar .ds-sign-out').click();
+  await patient.waitForURL(origin+'/workspaces.html#workspaces');
+  assert.equal(await patient.evaluate(()=>fetch('/auth/me').then(response=>response.status)),401);
+  await patient.locator('#workspaces a[href="/patient"]').click();
+  await patient.getByLabel('Patient ID').fill(patientId);await patient.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await patient.getByRole('button',{name:'Sign in',exact:true}).click();await patient.locator('#auth-card').waitFor({state:'hidden'});
   await supervisor.setViewportSize({width:1440,height:1000});await supervisor.screenshot({path:path.resolve(__dirname,'../.local/accounts-supervisor.png'),fullPage:true});await patient.screenshot({path:path.resolve(__dirname,'../.local/accounts-patient.png'),fullPage:true});
   assert.equal(await nurse.locator('.ds-brand').getAttribute('href'),'/workspaces.html');
   await nurse.locator('.ds-menu').click();
   await nurse.locator('.ds-switch-account').click();
-  await nurse.waitForURL(origin+'/workspaces.html');
+  await nurse.waitForURL(origin+'/workspaces.html#workspaces');
+  assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);
+  await nurse.locator('#workspaces a[href="/reception"]').click();
+  await nurse.getByRole('button',{name:'Sign out and choose a workspace'}).click();
+  await nurse.waitForURL(origin+'/workspaces.html#workspaces');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),401);
   assert.deepEqual(errors,[]);console.log(JSON.stringify({supervisor:'registered and loaded the Care dataset',patient:'registered, booked, rescheduled, tested keep-current/conflict/empty states, restored session and signed in again',nurse:'registered from supervisor invitation',responsiveChecks:checks,pageErrors:errors},null,2));
  }finally{await browser?.close();await app?.stop();await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();}

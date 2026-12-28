@@ -18,7 +18,20 @@ if(content){
  sidebar.innerHTML='<a class="ds-brand" href="/workspaces.html" aria-label="Swagat home"><i>+</i>swagat</a><div class="ds-workspace-label">'+({patient:'PATIENT',reception:'RECEPTION',nurse:'CARE TEAM'}[role])+'</div><nav aria-label="Workspace navigation"></nav><div class="ds-sidebar-bottom"><p>Swagat Care Hospital<br>Local evaluation · fictional records</p><button class="ds-close secondary">Close navigation</button></div><div class="ds-resize" role="separator" aria-label="Resize navigation" aria-orientation="vertical" tabindex="0"></div>';
  const home=document.createElement('a');home.className='ds-home-link';home.href='/workspaces.html';home.textContent='← Swagat home';sidebar.querySelector('.ds-sidebar-bottom').prepend(home);
  const navigation=sidebar.querySelector('nav');
- if(nav){[...nav.querySelectorAll('button[data-view]')].forEach(button=>{button.prepend(navIcon(button.dataset.view));navigation.append(button);});navigation.firstElementChild?.classList.add('active');}
+ if(nav){
+  const buttons=[...nav.querySelectorAll('button[data-view]')];
+  const key='swagat.reception.view';
+  const selected=buttons.find(button=>button.dataset.view===sessionStorage.getItem(key))??buttons[0];
+  for(const button of buttons){
+   button.prepend(navIcon(button.dataset.view));navigation.append(button);
+   button.classList.toggle('active',button===selected);
+   button.addEventListener('click',()=>sessionStorage.setItem(key,button.dataset.view));
+  }
+  if(selected){
+   content.querySelectorAll('.view').forEach(view=>view.hidden=view.id!==selected.dataset.view);
+   const title=content.querySelector('#title');if(title)title.textContent=selected.textContent.trim();
+  }
+ }
  else {const items=role==='patient'?[['details','My details','#patient-details'],['directory','Hospital directory','#patient-directory'],['reservations','My appointments','#appointment-list'],['booking','Book consultation','#book-consultation'],['history','Appointment history','#history']]:[['nursing','Assigned requests','#cases'],['refresh','Refresh queue','#refresh']];items.forEach(([icon,label,href],i)=>{const a=document.createElement('a');a.href=href;a.append(navIcon(icon),document.createTextNode(label));if(i===0)a.className='active';a.onclick=()=>{if(href==='#book-consultation')document.querySelector('#book-consultation')?.closest('details')?.setAttribute('open','');if(href==='#history')document.querySelector('#history')?.setAttribute('open','');if(href==='#refresh')document.querySelector('#refresh')?.click();};navigation.append(a);});}
  oldAside?.remove();oldHeader?.remove();
  const main=document.createElement('div');main.className='ds-main';const header=document.createElement('header');header.className='ds-topbar';
@@ -41,7 +54,19 @@ if(content){
  function decorate(){html.classList.toggle('is-auth',role==='nurse'?(!window.swagatAccountUser&&!sessionStorage.getItem('swagat1.nurse.accessToken')):!!auth&&!auth.hidden);content.querySelectorAll('table').forEach(table=>{if(!table.parentElement.classList.contains('table-overflow')){const wrap=document.createElement('div');wrap.className='table-overflow';table.before(wrap);wrap.append(table);}});filter();}
  new MutationObserver(decorate).observe(content,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});decorate();
  const signout=document.querySelector(role==='patient'?'#sign-out':role==='nurse'?'#nurse-clear':'#sign-out');
- if(signout){const switchAccount=document.createElement('button');switchAccount.className='ds-switch-account secondary';switchAccount.textContent='Use another account';switchAccount.onclick=async()=>{if(window.swagatAccountMode){const {accountLogout}=await import('./account-auth.js');await accountLogout('/workspaces.html');}else{signout.click();location.assign('/workspaces.html');}};sidebar.querySelector('.ds-sidebar-bottom').append(switchAccount);const exit=document.createElement('button');exit.className='ds-sign-out secondary';exit.textContent='Log out';exit.onclick=()=>{signout.click();close();};sidebar.querySelector('.ds-sidebar-bottom').append(exit);}
+ if(signout){
+  const switchAccount=document.createElement('button');switchAccount.className='ds-switch-account secondary';switchAccount.textContent='Choose a workspace';switchAccount.onclick=()=>location.assign('/workspaces.html#workspaces');
+  sidebar.querySelector('.ds-sidebar-bottom').append(switchAccount);
+  const exit=document.createElement('button');exit.className='ds-sign-out secondary';exit.textContent='Log out';
+  exit.onclick=()=>{
+   if(role==='reception'&&!window.swagatAccountMode){
+    sessionStorage.removeItem('swagat1.supervisor');sessionStorage.removeItem('swagat.reception.view');
+    location.replace('/workspaces.html#workspaces');
+   }else signout.click();
+   close();
+  };
+  sidebar.querySelector('.ds-sidebar-bottom').append(exit);
+ }
  if(role==='nurse'&&signout){signout.addEventListener('click',decorate);document.querySelector('#nurse-connect')?.addEventListener('click',()=>setTimeout(decorate,0));}
  const hero=content.querySelector('.hero,.heading');if(role==='nurse'&&hero){hero.querySelector('h1').textContent='Care team inbox';}
 }

@@ -102,6 +102,11 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 .ds-sidebar-bottom .ds-sign-out,.ds-sidebar-bottom .ds-switch-account{width:100%;min-height:44px;margin-top:.5rem}
 .ds-sidebar-bottom .ds-switch-account{background:var(--accent);border-color:var(--accent);color:#000}
 .is-auth .ds-switch-account,.is-auth .ds-sign-out{display:none}
+.session-pending body>aside,.session-pending #auth,.session-pending #auth-card,
+.session-pending #nurse-auth,.session-pending #nurse-token,.session-pending #nurse-connect,
+.session-pending #nurse-clear,.session-pending #sign-out,.session-pending .ds-sidebar nav{
+  visibility:hidden;
+}
 .ds-topbar #sign-out,.ds-content>#sign-out,.ds-content>#nurse-clear{display:none}
 #roster{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-top:1.3rem}
 #roster .roster-card{min-width:0;border:1px solid var(--border);border-radius:16px;background:var(--card);padding:0;overflow:hidden}
