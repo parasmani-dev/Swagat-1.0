@@ -32,3 +32,20 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 #patient-directory summary:hover,.record-group summary:focus-visible{background:var(--muted-bg)}
 
 .directory-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.6rem;max-height:16rem;overflow:auto;padding:1rem;list-style:none;font:12px var(--mono)}
+.booking-card{margin:1.5rem 0}
+.booking-intro{color:var(--muted);font-family:var(--serif);font-size:1.05rem}
+.booking-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:1.5rem 0}
+.booking-fields label{display:grid;gap:.5rem}
+.booking-day{border-top:1px solid var(--border);margin-top:1.5rem;padding-top:1rem}
+.booking-day h3{font:500 1rem var(--display);margin:0 0 .8rem}
+.booking-times{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:.6rem}
+.booking-times .slot{min-height:48px;background:var(--card);color:var(--fg);border:1px solid var(--border)}
+.booking-times .slot[aria-pressed=true]{background:var(--accent);border-color:var(--fg);color:#000}
+.booking-review{margin-top:1.5rem;padding:1.5rem;border:1px solid var(--border);border-top:4px solid var(--accent);background:var(--card);border-radius:16px}
+.booking-review[hidden]{display:none}
+.booking-review>small{font:11px var(--mono);color:var(--muted)}
+.booking-review dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.booking-review dt{font:11px var(--mono);color:var(--muted)}
+.booking-review dd{margin:.3rem 0 0;font:500 1rem var(--display)}
+.booking-review-actions{display:flex;gap:.7rem;flex-wrap:wrap}
+@media(max-width:767px){.booking-fields,.booking-review dl{grid-template-columns:1fr}.booking-review-actions button{width:100%}}
