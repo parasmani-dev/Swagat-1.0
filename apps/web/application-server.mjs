@@ -56,6 +56,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
     }
     if(path==='/auth/profile'&&request.method==='GET'){
      if(session?.user.role!=='patient')throw new AccountError(403,'FORBIDDEN','Patient access required.');
+     if(session.user.passwordChangeRequired)throw new AccountError(403,'PASSWORD_CHANGE_REQUIRED','Set a new password to continue.');
      const {rows}=await pool.query('SELECT name,mobile,gender,extract(year from age(date_of_birth))::int AS age FROM swagat_patients WHERE patient_id=$1',[session.user.patientId]);
      return json(response,200,{...rows[0],patientId:session.user.patientId});
     }
@@ -71,12 +72,15 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
       if(!session)throw new AccountError(401,'AUTH_REQUIRED','Sign in to continue.');
       if(request.headers['x-csrf-token']!==session.csrfToken)throw new AccountError(403,'CSRF_REJECTED','Refresh the page and try again.');
       if(path==='/auth/logout'){await accounts.logout(token);response.setHeader('Set-Cookie',cookie('',true));return json(response,200,{success:true});}
+      if(path==='/auth/password'){return json(response,200,await accounts.changePassword(session.user,token,body));}
+      if(path==='/auth/patients/issue'){await accounts.limit('issue:'+session.user.id,20);return json(response,201,await accounts.issuePatient(session.user,body));}
       if(path==='/auth/invitations'){await accounts.limit('invite:'+session.user.id,20);return json(response,201,await accounts.invite(session.user,body));}
       return json(response,404,{message:'Route unavailable.'});
      }
      response.setHeader('Set-Cookie',cookie(result.token));return json(response,path==='/auth/login'?200:201,{user:result.user,csrfToken:result.csrfToken});
     }
     if(path.startsWith('/v1/')||path.startsWith('/patient-api/')){
+     if(session?.user.passwordChangeRequired)throw new AccountError(403,'PASSWORD_CHANGE_REQUIRED','Set a new password to continue.');
      const route=path.replace(/^\/patient-api/,'/v1');
      if(/^\/v1\/(?:verification(?:\/|$)|patients(?:\/|$)|staff\/voice-pin)/.test(route))return json(response,403,{message:'Use the account registration and login forms.'});
      const publicRead=request.method==='GET'&&/^\/v1\/(?:directory\/(?:departments|doctors)|slots)$/.test(route);

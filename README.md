@@ -2,7 +2,7 @@
 
 ## Account-backed Neon stack
 
-Supervisor/patient registration and login are implemented against the same Care dataset and PostgreSQL records as appointments. Set `DATABASE_URL`, `APP_ORIGIN` and a private first-supervisor `SUPERVISOR_SETUP_CODE`, then run `npm start`. See [Neon deployment](docs/NEON-DEPLOYMENT.md) and `render.neon.yaml`. For the requested shared demonstration, enable `SWAGAT_DEMO_ACCOUNTS=true`; the seven [shared demo logins](docs/DEMO-ACCOUNTS.md) work on Neon with password `123456` and can be used by teammates. Supervisor access after initial setup, nurse access and existing-patient onboarding use private invitations. Calling remains inactive. The [future Excel editor boundary](docs/SLOT-INTEGRATION.md) uses the existing validated slot API; no external sheet is connected yet.
+Supervisor and patient accounts use the same Care dataset and PostgreSQL records as appointments. Patients sign in with a patient ID and password; staff use email and password. New patient access starts with password `123456` and requires a password change before private records open. Set `DATABASE_URL`, `APP_ORIGIN` and a private first-supervisor `SUPERVISOR_SETUP_CODE`, then run `npm start`. See [Neon deployment](docs/NEON-DEPLOYMENT.md) and `render.neon.yaml`. For the shared fictional-data demonstration, enable `SWAGAT_DEMO_ACCOUNTS=true`; the seven [shared demo logins](docs/DEMO-ACCOUNTS.md) work on Neon. Supervisors issue access for existing patient IDs and invite staff by email. Calling remains inactive. The [future Excel editor boundary](docs/SLOT-INTEGRATION.md) uses the existing validated slot API; no external sheet is connected yet.
 
 ## Frontend deployment preview
 

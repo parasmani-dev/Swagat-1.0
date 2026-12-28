@@ -2,15 +2,15 @@
 
 These are deliberately public credentials for the fictional Care dataset. You and your teammates can use the same deployed application URL from different browsers or computers. All seven passwords are **`123456`**.
 
-| Workspace | Name | Email | Dataset link |
+| Workspace | Name | Sign-in ID | Dataset link |
 | --- | --- | --- | --- |
 | `/reception` | Demo Supervisor | `supervisor@swagat.demo` | Demo supervisor |
 | `/nurse` | Nisha Pillai | `nurse@swagat.demo` | `NUR001` |
-| `/patient` | Neel Shah | `patient1@swagat.demo` | `200001` |
-| `/patient` | Ira Patel | `patient2@swagat.demo` | `200002` |
-| `/patient` | Aarav Sen | `patient3@swagat.demo` | `200003` |
-| `/patient` | Tara Kapoor | `patient4@swagat.demo` | `200004` |
-| `/patient` | Rehan Bose | `patient5@swagat.demo` | `200005` |
+| `/patient` | Neel Shah | `200001` | `200001` |
+| `/patient` | Ira Patel | `200002` | `200002` |
+| `/patient` | Aarav Sen | `200003` | `200003` |
+| `/patient` | Tara Kapoor | `200004` | `200004` |
+| `/patient` | Rehan Bose | `200005` | `200005` |
 
 ## Deploy with Neon and any Node host
 
