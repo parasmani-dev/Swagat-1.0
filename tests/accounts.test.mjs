@@ -5,6 +5,32 @@ import {Pool} from 'pg';
 import {startApplication} from '../apps/web/application-server.mjs';
 process.env.SWAGAT_HOSPITAL_DATASET='care';
 
+test('six-digit demo password mode rejects non-local and production deployments',async()=>{
+ const common={PORT:'0',SUPERVISOR_SETUP_CODE:'x'.repeat(32),SWAGAT_LOCAL_DEMO_PASSWORDS:'true'};
+ for(const env of [
+  {...common,APP_ORIGIN:'https://hospital.example',HOST:'127.0.0.1'},
+  {...common,APP_ORIGIN:'http://127.0.0.1:0',ALLOW_INSECURE_LOCALHOST:'true',HOST:'0.0.0.0'},
+  {...common,APP_ORIGIN:'http://127.0.0.1:0',ALLOW_INSECURE_LOCALHOST:'true',HOST:'127.0.0.1',NODE_ENV:'production'},
+ ])await assert.rejects(startApplication({pool:{},env}),/Six-digit demo passwords require/);
+});
+
+test('six-digit passwords work only with explicit local demo mode',{skip:!process.env.TEST_DATABASE_URL},async t=>{
+ const {postgresEnvironment}=await import('./support/postgres-environment.mjs');const {db}=await postgresEnvironment(t);
+ const env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:'http://127.0.0.1:0',ALLOW_INSECURE_LOCALHOST:'true',SWAGAT_LOCAL_DEMO_PASSWORDS:'true',SUPERVISOR_SETUP_CODE:'x'.repeat(32)};
+ let app=await startApplication({pool:db,env});t.after(()=>app?.stop());
+ let base='http://127.0.0.1:'+app.server.address().port;
+ const post=async(path,body)=>{const r=await fetch(base+path,{method:'POST',headers:{origin:env.APP_ORIGIN,'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,data:await r.json()};};
+ const input={email:'local-demo@example.test',password:'123456',role:'supervisor'};
+ assert.equal((await post('/auth/supervisor/register',{...input,name:'Local Demo',setupCode:env.SUPERVISOR_SETUP_CODE})).status,201);
+ assert.equal((await post('/auth/login',input)).status,200);
+ assert.equal((await post('/auth/login',{...input,password:'abcdef'})).status,400);
+ let config=await fetch(base+'/auth/config').then(r=>r.json());assert.equal(config.passwordMinLength,6);assert.equal(config.sixDigitDemoPasswords,true);
+ await app.stop();app=null;delete env.SWAGAT_LOCAL_DEMO_PASSWORDS;
+ app=await startApplication({pool:db,env});base='http://127.0.0.1:'+app.server.address().port;
+ assert.equal((await post('/auth/login',input)).status,400);
+ config=await fetch(base+'/auth/config').then(r=>r.json());assert.equal(config.passwordMinLength,12);assert.equal(config.sixDigitDemoPasswords,false);
+});
+
 test('fresh account deployment rejects a missing supervisor bootstrap code before listening',{skip:!process.env.TEST_DATABASE_URL},async t=>{
  const {postgresEnvironment}=await import('./support/postgres-environment.mjs');
  const {db}=await postgresEnvironment(t);

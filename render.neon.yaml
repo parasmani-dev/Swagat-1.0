@@ -9,6 +9,9 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Requested shared demonstration logins; disable for a non-demo service.
+      - key: SWAGAT_DEMO_ACCOUNTS
+        value: "true"
       - key: DATABASE_URL
         sync: false
       - key: APP_ORIGIN

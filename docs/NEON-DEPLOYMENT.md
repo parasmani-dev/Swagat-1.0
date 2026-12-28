@@ -2,6 +2,8 @@
 
 Neon hosts PostgreSQL. Deploy the Node application separately on your application host. Both accounts and hospital operations use the same database; the browser never connects directly to Neon.
 
+For the requested shared demonstration, see [Demo accounts and teammate access](DEMO-ACCOUNTS.md). `render.neon.yaml` explicitly enables `SWAGAT_DEMO_ACCOUNTS=true`, provisioning the supervisor, nurse and five fictional patients with password `123456` on Neon. Set the flag to `false` for a non-demo service. These demo accounts are disabled when the flag is off; ordinary account registration retains the 12-character minimum.
+
 ## Application configuration
 
 Use Node 24.22.3 or newer.
@@ -20,6 +22,7 @@ Set these private host environment variables:
 | `APP_ORIGIN` | Exact public HTTPS origin, e.g. `https://your-app.example`, without a path. Used to validate account requests and issue Secure cookies. |
 | `SUPERVISOR_SETUP_CODE` | Random secret of at least 32 characters, used once to create the first supervisor. Never put it in browser code, a committed file, or an invitation URL. |
 | `NODE_ENV` | `production` |
+| `SWAGAT_DEMO_ACCOUNTS` | `true` to provision/enable the seven shared fictional-data accounts in `DEMO-ACCOUNTS.md`; `false` or unset for normal accounts only. |
 | `PORT` | Usually supplied by the application host. |
 | `SWAGAT_RECEPTION_PHONE` | Optional display value; default `080 4027 0332`. It remains inactive. |
 | `SWAGAT_DEMO_CLOCK` | Optional synthetic-demo scheduling time: `2026-12-27T00:00:00Z`. Omit for real-time scheduling. |
@@ -31,7 +34,7 @@ See [Neon connection methods](https://neon.com/docs/connect/choose-connection), 
 ## First supervisor and later accounts
 
 1. Open `/reception`, choose **Create an account**, and enter name, email, a password of 12–128 characters and the setup code.
-2. A fresh account database requires the setup code; startup fails with a configuration error before opening a listener if it is missing. After the first supervisor exists, that code can no longer create another account. Remove the setup code from your host environment after onboarding if desired; later restarts do not require it.
+2. A fresh normal account database requires the setup code; startup fails with a configuration error before opening a listener if it is missing. Shared demo mode instead provisions its demo supervisor at startup. After the first active supervisor exists, that code can no longer create another account. Remove the setup code from your host environment after onboarding if desired; later restarts do not require it. Disabling demo mode excludes demo supervisors from normal bootstrap eligibility.
 3. In reception, open **Account access** to invite another supervisor, a nurse from the dataset, or an existing patient. Confirm the recipient's identity before issuing access.
 4. Invitations are tied to an email and role, expire after 24 hours and can be consumed once. The private token is in the URL fragment, not the server request URL. Share links privately.
 5. Nurses use `/nurse`. Their account is tied to the chosen nurse staff ID and can access only that nurse's assigned cases.
@@ -42,7 +45,7 @@ Patients can book, reschedule and cancel ordinary consultations. Rescheduling li
 
 Login uses email and password. Passwords are hashed using Node's scrypt implementation with a unique random salt. Sessions are random opaque tokens stored hashed in PostgreSQL, delivered only in HttpOnly, Secure, SameSite cookies. Mutations check the configured origin and a per-session CSRF token. Login/registration/invitation requests are rate limited in PostgreSQL. Role and patient ownership checks run on the server independently of visible navigation. Logout revokes the active session. Sessions expire after one hour and survive an application restart within that period.
 
-The deployed account gateway does not accept fixture staff tokens or the old `123456` challenge flow. No shared demo password is installed. No password or session bearer token is saved in localStorage. Email is a sign-in identifier; email ownership verification and email-based password recovery are **not** provided without a separately configured delivery workflow. Establish those processes before a real-patient pilot.
+The deployed account gateway does not accept fixture staff tokens or the old `123456` challenge flow. Explicit shared demo mode accepts `123456` only as the password for the seven listed accounts; this is separate from the removed challenge flow. No password or session bearer token is saved in localStorage. Email is a sign-in identifier; email ownership verification and email-based password recovery are **not** provided without a separately configured delivery workflow. Establish those processes before a real-patient pilot.
 
 ## Dataset and availability
 
@@ -74,4 +77,4 @@ For this workstation only, `npm run dev:accounts` starts local PostgreSQL and th
 
 The account/API and browser flows were verified against local PostgreSQL. A real Neon connection and deployed HTTPS cookie/origin behavior must be smoke-tested with your supplied host settings. No external deployment or Neon database mutation was performed by this implementation.
 
-The complete merged Node suite passed all 76 tests, including bounded retention of expired authentication rate-limit buckets, server-side rejection of cross-doctor rescheduling, notification stream isolation and safe retry behavior for rejected versus uncertain Meta appointment and report sends. Account browser checks passed registration, invitations, booking, rescheduling, keeping the current slot, conflict and empty-slot feedback, reload persistence and logout/login at three widths. The credential-free deployment UI passed 60 viewport/theme combinations. A clean production-only installation was also checked without development dependencies or a sibling backend checkout.
+The complete merged Node suite passed all 80 tests, including shared deployment account provisioning, restart persistence, conflict protection, bounded retention of expired authentication rate-limit buckets, server-side rejection of cross-doctor rescheduling, notification stream isolation and safe retry behavior for rejected versus uncertain Meta appointment and report sends. Account browser checks passed registration, invitations, booking, rescheduling, keeping the current slot, conflict and empty-slot feedback, reload persistence and logout/login at three widths. The credential-free deployment UI passed 60 viewport/theme combinations. A clean production-only installation was also checked without development dependencies or a sibling backend checkout.
