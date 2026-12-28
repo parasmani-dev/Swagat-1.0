@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: swagat-demo
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: npm run start:integrated
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: swagat-demo-db
+          property: connectionString
+      - key: SWAGAT_NOTIFICATION_MODE
+        value: meta
+      - key: SWAGAT_SERVICE_TOKEN
+        generateValue: true
+      - key: SWAGAT_DEMO_PASSWORD
+        generateValue: true
+      - key: META_WHATSAPP_API_VERSION
+        value: v27.0
+      - key: META_WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: META_WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_WEBHOOK_VERIFY_TOKEN
+        sync: false
+databases:
+  - name: swagat-demo-db
+    plan: free
+    region: singapore
+    ipAllowList: []

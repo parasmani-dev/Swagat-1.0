@@ -8,7 +8,7 @@ This setup uses one public web service and one private PostgreSQL database. The 
 
 1. Push the tested branch to the linked Git repository before configuring Render. In Render, choose **New → Postgres**, select **Free**, and choose **Singapore** or a region close to your team. Create the database. Once its status is **Available**, copy the **Internal Database URL**. Disable external database access in its networking settings.
 2. Choose **New → Web Service** and connect the Git repository. Select the tested branch, leave **Root Directory** blank, choose **Node** and the **Free** instance, and use the same region as the database.
-3. Set **Build Command** to `npm ci --omit=dev`, **Start Command** to `npm run start:integrated`, and **Health Check Path** to `/health`. Startup runs the idempotent schema migrations before accepting traffic. Render supplies `PORT`. The repository's `render.yaml` is an equivalent Blueprint if you prefer to create both resources in one operation.
+3. Set **Build Command** to `npm ci --omit=dev`, **Start Command** to `npm run start:integrated`, and **Health Check Path** to `/health`. Startup runs the idempotent schema migrations before accepting traffic. Render supplies `PORT`. The repository's `render.integrated.yaml` is the corresponding Blueprint for this older service; the default `render.yaml` now deploys the account-backed frontend and Neon stack.
 4. In **Environment Variables**, enter the following values using the existing test configuration. Keep secrets in the dashboard.
 
 | Variable | Value |
