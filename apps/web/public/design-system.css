@@ -103,3 +103,19 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 .ds-sidebar-bottom .ds-switch-account{background:var(--accent);border-color:var(--accent);color:#000}
 .is-auth .ds-switch-account,.is-auth .ds-sign-out{display:none}
 .ds-topbar #sign-out,.ds-content>#sign-out,.ds-content>#nurse-clear{display:none}
+#roster{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-top:1.3rem}
+#roster .roster-card{min-width:0;border:1px solid var(--border);border-radius:16px;background:var(--card);padding:0;overflow:hidden}
+#roster .roster-card:hover{border-color:var(--fg)}
+#roster .roster-card[open]{grid-column:1/-1}
+#roster .roster-card summary{display:flex;flex-direction:column;align-items:flex-start;gap:.8rem;min-height:190px;padding:1.2rem;list-style:none;text-transform:none}
+#roster .roster-card summary::-webkit-details-marker{display:none}
+#roster .roster-card summary:hover{background:var(--muted-bg)}
+#roster .roster-eyebrow{font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+#roster .roster-card summary strong{font:600 1.25rem var(--display);letter-spacing:-.03em}
+#roster .roster-counts{display:flex;flex-wrap:wrap;gap:.4rem}
+#roster .roster-counts span{font:10px var(--mono);padding:.3rem .6rem;border:1px solid var(--border);border-radius:999px}
+#roster .roster-counts span:first-child{background:var(--accent);border-color:var(--accent);color:#000}
+#roster .roster-card summary small{margin:auto 0 0;color:var(--muted)}
+#roster .roster-card table{width:100%}
+@media(max-width:1023px){#roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){#roster{grid-template-columns:1fr}}

@@ -37,7 +37,10 @@ function table(headers,rows){return '<table><thead><tr>'+headers.map(h=>'<th>'+e
 function roster(){if(!data)return;const rows=data.slots.filter(s=>s.date===$('date').value&&(!$('department').value||s.department_slug===$('department').value)&&(!$('doctor').value||s.doctor_id===$('doctor').value));const target=$('roster');
  target.replaceChildren();
  for(const [doctor,slots] of Object.entries(Object.groupBy(rows,row=>row.doctor_name))){
+   const available=slots.filter(slot=>slot.booking_status==='available'&&!slot.application_status).length;
    const group=disclosure(doctor,slots.length+' slots');
+   group.classList.add('roster-card');
+   group.querySelector('summary').innerHTML='<span class="roster-eyebrow">'+escape(slots[0].department_name)+'</span><strong>'+escape(doctor)+'</strong><span class="roster-counts"><span>'+available+' available</span><span>'+(slots.length-available)+' reserved / blocked</span></span><small>'+slots.length+' slots | View schedule</small>';
    group.insertAdjacentHTML('beforeend',table(['Department','Time (IST)','Status'],slots.map(s=>[s.department_name,clock(s.start_iso)+'–'+clock(s.end_iso),s.application_status||s.booking_status])));
    target.append(group);
  }
