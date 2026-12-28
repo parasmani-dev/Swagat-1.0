@@ -26,6 +26,8 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
   const {createPostgresApi}=await import('../api/server.mjs');
   internal=await createPostgresApi({pool,serviceToken:randomBytes(32).toString('base64url'),verificationProvider:{async start(){throw Error('Use account login.');},async verify(){return false;}},authenticateSession:accounts.authenticate,...(clock?{clock}:env.SWAGAT_DEMO_CLOCK?{clock:()=>Date.parse(env.SWAGAT_DEMO_CLOCK)}:{})});
   await accounts.migrate();
+  const supervisorExists=(await pool.query("SELECT 1 FROM swagat_accounts WHERE role='supervisor' LIMIT 1")).rowCount>0;
+  if(!supervisorExists && !env.SUPERVISOR_SETUP_CODE)throw Error('Set SUPERVISOR_SETUP_CODE to at least 32 characters to create the first supervisor.');
   if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
   await new Promise((resolve,reject)=>{internal.once('error',reject);internal.listen(0,'127.0.0.1',resolve);});
   const apiOrigin='http://127.0.0.1:'+internal.address().port;

@@ -4,6 +4,15 @@ import {randomUUID} from 'node:crypto';
 import {Pool} from 'pg';
 import {startApplication} from '../apps/web/application-server.mjs';
 process.env.SWAGAT_HOSPITAL_DATASET='care';
+
+test('fresh account deployment rejects a missing supervisor bootstrap code before listening',{skip:!process.env.TEST_DATABASE_URL},async t=>{
+ const {postgresEnvironment}=await import('./support/postgres-environment.mjs');
+ const {db}=await postgresEnvironment(t);
+ const env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:'http://127.0.0.1:0',ALLOW_INSECURE_LOCALHOST:'true'};
+ await assert.rejects(startApplication({pool:db,env}),/SUPERVISOR_SETUP_CODE.*first supervisor/);
+ assert.equal(db.listenerCount('error'),0);
+ assert.equal((await db.query('SELECT count(*)::int AS count FROM swagat_accounts')).rows[0].count,0);
+});
 test('deployed accounts use the Care database, enforce roles, and preserve sessions and bookings across restart',{skip:!process.env.TEST_DATABASE_URL},async t=>{
  const admin=new Pool({connectionString:process.env.TEST_DATABASE_URL});const schema='accounts_test_'+randomUUID().replaceAll('-','');await admin.query('CREATE SCHEMA '+schema);const pool=new Pool({connectionString:process.env.TEST_DATABASE_URL,options:'-c search_path='+schema});
  const origin='http://127.0.0.1:0',setupCode=randomUUID()+randomUUID(),env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:origin,ALLOW_INSECURE_LOCALHOST:'true',SUPERVISOR_SETUP_CODE:setupCode};let app;
@@ -43,7 +52,7 @@ test('deployed accounts use the Care database, enforce roles, and preserve sessi
  const linkedInvite=await call('/auth/invitations',{session:supervisor,body:{role:'patient',email:'seeded@example.test',patientId:hospital.data.patients[0].patientId}});assert.equal(linkedInvite.status,201);const linked=await call('/auth/patient/register',{body:{name:'Dataset Patient',email:'seeded@example.test',password,invitation:linkedInvite.data.invitation}});assert.equal(linked.status,201);assert.equal(linked.data.user.patientId,hospital.data.patients[0].patientId);
  const validate=await call('/v1/staff/schedule/validate',{session:supervisor,body:{csv:hospital.data.csv}});assert.equal(validate.status,200);assert.equal(validate.data.changedSlots,0);
  const hashes=await pool.query('SELECT password_hash FROM swagat_accounts');assert(hashes.rows.every(row=>row.password_hash.startsWith('scrypt$')&&!row.password_hash.includes(password)));
- await app.stop();app=null;base=await start();assert.equal((await call('/auth/me',{session:patient})).status,200);const persisted=await call('/patient-api/appointments',{session:patient});assert(persisted.data.some(a=>a.appointmentId===booking.data.appointmentId));
+ await app.stop();app=null;delete env.SUPERVISOR_SETUP_CODE;base=await start();assert.equal((await call('/auth/config')).data.firstSupervisorSetupAvailable,false);assert.equal((await call('/auth/me',{session:patient})).status,200);const persisted=await call('/patient-api/appointments',{session:patient});assert(persisted.data.some(a=>a.appointmentId===booking.data.appointmentId));
  assert.equal((await call('/auth/logout',{session:patient,body:{}})).status,200);assert.equal((await call('/auth/me',{session:patient})).status,401);
  assert.equal((await call('/auth/login',{body:{email:'patient@example.test',password:'Wrong Password 42!',role:'patient'}})).status,401);assert.equal((await call('/auth/login',{body:{email:'patient@example.test',password,role:'patient'}})).status,200);
  for(let i=0;i<9;i++){const result=await call('/auth/login',{body:{email:'nobody@example.test',password,role:'patient'}});if(i===8)assert.equal(result.status,429);}
