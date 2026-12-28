@@ -32,6 +32,18 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 #patient-directory summary:hover,.record-group summary:focus-visible{background:var(--muted-bg)}
 
 .directory-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.6rem;max-height:16rem;overflow:auto;padding:1rem;list-style:none;font:12px var(--mono)}
+.directory-category{border:1px solid var(--border);border-radius:16px;padding:0 1rem;margin:1rem 0;background:var(--card)}
+.directory-category>summary{font-size:1.1rem;padding:1.2rem .4rem}
+.directory-category>summary small{display:inline-block;margin-top:.3rem}
+.directory-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:.8rem;padding:.2rem 0 1rem}
+.directory-department{border:1px solid var(--border);border-radius:16px;padding:.4rem 1rem;background:var(--bg)}
+.directory-department>summary{min-height:3rem}
+.directory-location{border-top:1px solid var(--border);padding:.4rem 0}
+.directory-location>summary{font-size:.9rem}
+.directory-location dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem;margin:.8rem 0}
+.directory-location dt{font:10px var(--mono);color:var(--muted);text-transform:uppercase}
+.directory-location dd{margin:.25rem 0 0;font:500 .9rem var(--display);overflow-wrap:anywhere}
+.directory-doctor{padding:.3rem 0}
 .booking-card{margin:1.5rem 0}
 .booking-intro{color:var(--muted);font-family:var(--serif);font-size:1.05rem}
 .booking-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:1.5rem 0}
