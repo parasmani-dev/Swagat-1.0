@@ -2,7 +2,7 @@
 
 Neon hosts PostgreSQL. Deploy the Node application separately on your application host. Both accounts and hospital operations use the same database; the browser never connects directly to Neon.
 
-For the requested shared demonstration, see [Demo accounts and teammate access](DEMO-ACCOUNTS.md). `render.neon.yaml` explicitly enables `SWAGAT_DEMO_ACCOUNTS=true`, provisioning the supervisor, nurse and five fictional patients with password `123456` on Neon. Set the flag to `false` for a non-demo service. These demo accounts are disabled when the flag is off; ordinary account registration retains the 12-character minimum.
+For the requested shared demonstration, see [Demo accounts and teammate access](DEMO-ACCOUNTS.md). The default `render.yaml` explicitly enables `SWAGAT_DEMO_ACCOUNTS=true`, provisioning the supervisor, nurse and five fictional patients with password `123456` on Neon. Set the flag to `false` for a non-demo service. These demo accounts are disabled when the flag is off; ordinary account registration retains the 12-character minimum.
 
 ## Application configuration
 
@@ -29,7 +29,7 @@ Set these private host environment variables:
 
 See [Neon connection methods](https://neon.com/docs/connect/choose-connection), [connection security](https://neon.com/docs/connect/connect-securely), and [pooling limitations](https://neon.com/docs/connect/connection-pooling). This app uses `pg` with a bounded five-connection pool and does not disable certificate verification. The default deployment uses the `public` schema with `swagat_` table prefixes. Use the same Neon database/branch on restart; changing the URL to another branch selects different records.
 
-`render.neon.yaml` defines the application service with an external Neon connection; it does not provision Neon or request voice credentials. `render.frontend.yaml` remains available for a frontend-only preview. The existing notification service remains separate under `npm run start:integrated` and is not started by this stack.
+The root `render.yaml` defines the application service with an external Neon connection; it does not provision Neon or request voice credentials. Create a Render Blueprint from the repo root and enter `DATABASE_URL` and the exact HTTPS `APP_ORIGIN` when prompted. Render only prompts for `sync: false` values when creating a Blueprint; for an existing Blueprint, set or update them in the service dashboard. Use the same origin that teammates open in their browsers, with no trailing path. The Blueprint generates `SUPERVISOR_SETUP_CODE`; keep that value private. `render.frontend.yaml` remains available for a frontend-only preview. The existing notification service is separately described by `render.integrated.yaml` and is not started by this stack.
 
 ## First supervisor and later accounts
 

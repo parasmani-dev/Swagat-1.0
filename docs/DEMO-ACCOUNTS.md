@@ -25,7 +25,7 @@ APP_ORIGIN=https://<your deployed application hostname>
 SWAGAT_DEMO_ACCOUNTS=true
 ```
 
-Run `npm ci --omit=dev && npm run build`, then `npm start`. The supplied `render.neon.yaml` already enables `SWAGAT_DEMO_ACCOUNTS` for this requested demonstration. Other Node hosts need the same variables and commands. Keep `APP_ORIGIN` specific to the hostname used in that service's browser; it is required for secure cookies and mutation checks. For a future separate frontend/API topology, use a same-origin proxy as this stack does.
+Run `npm ci --omit=dev && npm run build`, then `npm start`. The default `render.yaml` already enables `SWAGAT_DEMO_ACCOUNTS` for this requested demonstration. Other Node hosts need the same variables and commands. Keep `APP_ORIGIN` specific to the hostname used in that service's browser; it is required for secure cookies and mutation checks. For a future separate frontend/API topology, use a same-origin proxy as this stack does.
 
 Startup initializes missing hospital/account tables and provisions missing demo accounts before listening. No local database export or manual SQL is necessary for a new Neon demo branch. Existing matching local demo accounts can also be migrated and adopted. The passwords are hashed in the database; the public password shown here is never used as a session or provider credential.
 

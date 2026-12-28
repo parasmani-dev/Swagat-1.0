@@ -1,6 +1,6 @@
 # Deploying the Swagat frontend
 
-> For database-backed supervisor/patient registration and login, use `NEON-DEPLOYMENT.md` and `render.neon.yaml`. `npm start` automatically selects that application when `DATABASE_URL` is set. This document covers the no-database frontend preview.
+> For database-backed supervisor/patient registration and login, use `NEON-DEPLOYMENT.md` and the root `render.yaml`. `npm start` automatically selects that application when `DATABASE_URL` is set. This document covers the no-database frontend preview.
 
 The frontend is ready to host without a database, service tokens, OpenAI, Sarvam, Exotel or WhatsApp credentials. Calling is intentionally unavailable. This guide does not deploy the application or enable clinical services.
 
@@ -26,7 +26,7 @@ The production server listens on `0.0.0.0` and uses the host-provided `PORT` (de
 - Environment: `NODE_ENV=production`
 - Display phone: `SWAGAT_RECEPTION_PHONE=080 4027 0332` (also the default)
 
-`render.frontend.yaml` is a separate frontend-only Blueprint. It provisions no database and requests no provider secrets. It is separate from the existing credentialed service Blueprint `render.yaml`. Do not select the integrated service just to preview the frontend.
+`render.frontend.yaml` is a separate frontend-only Blueprint. It provisions no database and requests no provider secrets. The default `render.yaml` is the account-backed service; the older credentialed notification service is in `render.integrated.yaml`. Select the frontend-only Blueprint only when you want a public preview without working accounts.
 
 An optional container definition is provided as `Dockerfile.frontend`:
 
