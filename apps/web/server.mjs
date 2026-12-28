@@ -12,7 +12,8 @@ const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|patient
 
 export function createWebHandler({
   supervisorApi, triageApi, listUnansweredTransfers, whatsappWebhook,
-  patientApiOrigin = 'http://127.0.0.1:4100',
+  apiOrigin,
+  patientApiOrigin = apiOrigin ?? 'http://127.0.0.1:4100',
   phoneNumber=process.env.SWAGAT_RECEPTION_PHONE??'080 4027 0332',
   environment=process.env.NODE_ENV??'development',
 } = {}) {

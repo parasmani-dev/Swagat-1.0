@@ -33,5 +33,12 @@ test('Care API offers Sunday exceptions, breaks and last-night spillover correct
 test('new operations dashboard is served separately and proxy preserves API authorization',async t=>{
  const api=await careServer(t);const web=createWebServer({apiOrigin:api.origin});web.listen(0,'127.0.0.1');await once(web,'listening');t.after(()=>new Promise(resolve=>web.close(resolve)));
  const origin=`http://127.0.0.1:${web.address().port}`;const page=await fetch(origin+'/hospital');assert.equal(page.status,200);const html=await page.text();assert.match(html,/Validate &amp; Sync/);assert.match(html,/Swagat Care Hospital/);assert.doesNotMatch(html,/Kavya|Apollo|amyTK/);
- assert.equal((await fetch(origin+'/hospital.js')).status,200);assert.equal((await fetch(origin+'/v1/directory/doctors')).status,200);assert.equal((await fetch(origin+'/v1/staff/hospital')).status,401);
+ assert.equal((await fetch(origin+'/hospital.js')).status,200);
+ const doctors=await fetch(origin+'/v1/directory/doctors');assert.equal(doctors.status,200);
+ assert.deepEqual(await doctors.json(),(await api.request('/directory/doctors')).data);
+ assert.equal((await fetch(origin+'/v1/staff/hospital')).status,401);
+ const authorized=await fetch(origin+'/v1/staff/hospital',{headers:{authorization:'Bearer mock-supervisor'}});
+ const direct=await api.request('/staff/hospital',{token:'mock-supervisor'});
+ assert.notEqual(direct.status,401);assert.notEqual(direct.status,403);
+ assert.equal(authorized.status,direct.status);assert.deepEqual(await authorized.json(),direct.data);
 });
