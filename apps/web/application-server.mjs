@@ -5,7 +5,7 @@ import {createWebHandler} from './server.mjs';
 import {createAccountStore,AccountError} from '../api/persistence/accounts.mjs';
 import {createBrowserVoice} from './browser-voice.mjs';
 import {callingConfiguration} from './voice-gateway.mjs';
-import {createPhoneHandoff} from './phone-handoff.mjs';
+import {createExotelHandoff} from './exotel-handoff.mjs';
 
 const json=(response,status,body)=>response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(body));
 async function readJson(request){if(!request.headers['content-type']?.startsWith('application/json'))throw new AccountError(415,'JSON_REQUIRED','Send JSON.');let length=0;const chunks=[];for await(const chunk of request){length+=chunk.length;if(length>8192)throw new AccountError(413,'TOO_LARGE','Request is too large.');chunks.push(chunk);}try{const value=JSON.parse(Buffer.concat(chunks).toString());if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;}catch{throw new AccountError(400,'INVALID_JSON','Send a JSON object.');}}
@@ -25,16 +25,16 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
  const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
- const phoneHandoff=createPhoneHandoff({secret:env.SWAGAT_PHONE_HANDOFF_SECRET,pool,accounts,readJson,json});
  let internal,server,browserVoice;
  const cookieName=local?'swagat_session':'__Host-swagat-session';
  const cookie=(token,expired=false)=>`${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired?0:3600}${local?'':'; Secure'}`;
  const cookieToken=request=>{const value=request.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='));return value?.slice(cookieName.length+1);};
  function checkOrigin(request){if(request.headers.origin!==origin.origin)throw new AccountError(403,'ORIGIN_REJECTED','Reload this page and try again.');}
+ const exotel=createExotelHandoff({env,pool,accounts,readJson,json,checkOrigin});
  try{
   const {createPostgresApi}=await import('../api/server.mjs');
   const serviceToken=randomBytes(32).toString('base64url');
-  internal=await createPostgresApi({pool,serviceToken,verificationProvider:{async start(){throw Error('Use account login.');},async verify(){return false;}},authenticateSession:accounts.authenticate,...(clock?{clock}:env.SWAGAT_DEMO_CLOCK?{clock:()=>Date.parse(env.SWAGAT_DEMO_CLOCK)}:{})});
+  internal=await createPostgresApi({pool,serviceToken,verificationProvider:{async start(){throw Error('Use account login.');},async verify(){return false;}},authenticateSession:accounts.authenticate,canAssignExotel:exotel.canAssign,...(clock?{clock}:env.SWAGAT_DEMO_CLOCK?{clock:()=>Date.parse(env.SWAGAT_DEMO_CLOCK)}:{})});
   await accounts.migrate();
   if(demoAccountsEnabled){const {provisionDemoAccounts}=await import('../api/persistence/demo-accounts.mjs');await provisionDemoAccounts(pool);}
   const supervisorExists=(await pool.query("SELECT 1 FROM swagat_accounts WHERE role='supervisor' AND (NOT is_demo OR $1) LIMIT 1",[demoAccountsEnabled||sixDigitDemo])).rowCount>0;
@@ -57,8 +57,9 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
     if(path==='/patient-mode'&&request.method==='GET')return json(response,200,{authMode:'accounts',patientPin:false,profile:'care',diagnostics:true,mode:'postgres',...(clock||env.SWAGAT_DEMO_CLOCK?{referenceTime:new Date(clock?clock():Date.parse(env.SWAGAT_DEMO_CLOCK)).toISOString()}:{})});
     if(path==='/auth/config'&&request.method==='GET')return json(response,200,await accounts.config());
     if(path==='/index.html'&&request.method==='GET')return response.writeHead(302,{Location:'/patient'}).end();
-    if(path.startsWith('/phone-handoff/'))return await phoneHandoff(path,request,response);
+    if(path==='/triage'&&request.method==='GET')return response.writeHead(302,{Location:'/nurse'}).end();
     const token=cookieToken(request),session=token?await accounts.context(token):null;
+    if(path.startsWith('/exotel-handoff/'))return await exotel.handle(path,request,response,session);
     if(path.startsWith('/browser-voice/'))return await browserVoice.handle(path,request,response,session);
     if(path==='/browser-voice-client.js'&&request.method==='GET'&&browserVoiceClient)return response.writeHead(200,{'content-type':'text/javascript; charset=utf-8'}).end(browserVoiceClient);
     if(path==='/calling-config'&&request.method==='GET'){
@@ -92,7 +93,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
      else{
       if(!session)throw new AccountError(401,'AUTH_REQUIRED','Sign in to continue.');
       if(request.headers['x-csrf-token']!==session.csrfToken)throw new AccountError(403,'CSRF_REJECTED','Refresh the page and try again.');
-      if(path==='/auth/logout'){await accounts.logout(token);response.setHeader('Set-Cookie',cookie('',true));return json(response,200,{success:true});}
+      if(path==='/auth/logout'){await accounts.logout(token);exotel.revoke(token);response.setHeader('Set-Cookie',cookie('',true));return json(response,200,{success:true});}
       if(path==='/auth/password'){return json(response,200,await accounts.changePassword(session.user,token,body));}
       if(path==='/auth/patients/issue'){await accounts.limit('issue:'+session.user.id,20);return json(response,201,await accounts.issuePatient(session.user,body));}
       if(path==='/auth/invitations'){await accounts.limit('invite:'+session.user.id,20);return json(response,201,await accounts.invite(session.user,body));}

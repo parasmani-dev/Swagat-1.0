@@ -17,8 +17,8 @@ class PhoneHandoff:
         self.opener = build_opener(NoRedirect())
 
     def request(self, path, body):
-        request = Request(self.origin + '/phone-handoff/' + path, data=json.dumps(body).encode(), headers={
-            'Content-Type': 'application/json', 'X-Swagat-Phone-Key': self.secret,
+        request = Request(self.origin + '/exotel-handoff/' + path, data=json.dumps(body).encode(), headers={
+            'Content-Type': 'application/json', 'X-Swagat-Handoff': self.secret,
         })
         with self.opener.open(request, timeout=4) as response:
             try:
@@ -27,7 +27,7 @@ class PhoneHandoff:
                 raise OSError('Phone handoff returned an invalid result.') from None
 
     def create_case(self, call_id, phrase):
-        result = self.request('cases', {
+        result = self.request('request', {
             'callId': call_id, 'priority': 'EMERGENCY' if phrase == 'emergency' else 'ROUTINE',
         })
         if not isinstance(result, dict) or not result.get('caseId'):
@@ -35,5 +35,8 @@ class PhoneHandoff:
         return result['caseId']
 
     def accepted(self, case_id, call_id):
-        result = self.request('status', {'callId': call_id, 'caseId': case_id})
-        return isinstance(result, dict) and result.get('status') == 'ACCEPTED'
+        result = self.request('check', {'callId': call_id, 'caseId': case_id})
+        return isinstance(result, dict) and result.get('accepted') is True
+
+    def missed(self, call_id):
+        self.request('missed', {'callId': call_id})

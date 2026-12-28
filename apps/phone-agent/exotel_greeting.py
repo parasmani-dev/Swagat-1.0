@@ -231,6 +231,11 @@ def create_app(
             if CallSid in started_transfers and DialCallStatus == "no-answer":
                 unanswered_transfers.add(CallSid)
                 logger.info("Exotel reported an unanswered nurse call.")
+                if phone_handoff:
+                    try:
+                        await asyncio.to_thread(phone_handoff.missed, CallSid)
+                    except OSError:
+                        logger.warning("Could not record the unanswered Exotel call in reception.")
                 if CallSid in emergency_calls:
                     return Response(status_code=302, headers={"Cache-Control": "no-store"})
             return Response(status_code=200, headers={"Cache-Control": "no-store"})
@@ -418,7 +423,7 @@ if __name__ == "__main__":
     parser.add_argument("--patient-pin", action="store_true", help="Reserved for synthetic protocol tests")
     options = parser.parse_args()
     handoff_origin = os.environ.get("SWAGAT_PHONE_HANDOFF_ORIGIN", "")
-    handoff_secret = os.environ.get("SWAGAT_PHONE_HANDOFF_SECRET", "")
+    handoff_secret = os.environ.get("SWAGAT_EXOTEL_HANDOFF_TOKEN", "")
     try:
         phone_handoff = PhoneHandoff(handoff_origin, handoff_secret) if handoff_origin or handoff_secret else None
     except ValueError as error:

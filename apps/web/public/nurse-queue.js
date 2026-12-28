@@ -8,4 +8,28 @@ async function load(){if(!window.swagatAccountUser&&!sessionStorage.getItem(key)
 document.getElementById('nurse-connect').onclick=async()=>{queue.replaceChildren();sessionStorage.setItem(key,document.getElementById('nurse-token').value.trim());document.getElementById('nurse-token').value='';await load();};
 document.getElementById('nurse-clear').onclick=()=>{sessionStorage.removeItem(key);notifyAssigned([]);queue.replaceChildren();status.textContent='Signed out.';};
 refresh.onclick=()=>void load();setInterval(()=>{if(window.swagatAccountUser||sessionStorage.getItem(key))void load();},5000);void load();
-void mountAccountAuth({role:'triage',container:document.getElementById('nurse-token').closest('section'),onSession:async()=>{document.getElementById('nurse-auth').hidden=true;await load();}});
+const phoneAvailable=document.getElementById('phone-available');
+const phoneDuty=document.getElementById('phone-duty');
+const phoneStatus=document.getElementById('phone-duty-status');
+let dutyPending=false;
+async function updateDuty(){
+ if(dutyPending)return;
+ dutyPending=true;
+ phoneAvailable.disabled=true;
+ try {
+  const response=await fetch('/exotel-handoff/availability',{method:'POST',headers:{'content-type':'application/json','x-csrf-token':window.swagatCsrf},body:JSON.stringify({available:phoneAvailable.checked})});
+  if(!response.ok)throw new Error('This nurse is not configured for Exotel calls.');
+  phoneStatus.textContent=phoneAvailable.checked?'Available. Keep this desk open.':'Unavailable for Exotel calls.';
+ } catch(error){phoneAvailable.checked=false;phoneStatus.textContent=error.message;}
+ finally{dutyPending=false;phoneAvailable.disabled=false;}
+}
+phoneAvailable.onchange=updateDuty;
+setInterval(()=>{if(phoneAvailable.checked&&window.swagatAccountUser)void updateDuty();},8000);
+void mountAccountAuth({role:'triage',container:document.getElementById('nurse-token').closest('section'),onSession:async()=>{
+ document.getElementById('nurse-auth').hidden=true;
+ try {
+  const response=await fetch('/exotel-handoff/availability',{cache:'no-store'});
+  if(response.ok)phoneDuty.hidden=!(await response.json()).enabled;
+ } catch {}
+ await load();
+}});

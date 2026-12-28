@@ -12,7 +12,7 @@ export function createDemoVerificationProvider() {
   };
 }
 
-export function createPostgresAccess(pool, { provider, serviceToken, receptionPinToken, reject }) {
+export function createPostgresAccess(pool, { provider, serviceToken, receptionPinToken, reject, canAssignExotel }) {
   const fields = `case_id AS "caseId", summary, priority, call_id AS "callId", status, assignee_id AS "assigneeId",
     department_id AS "departmentId", browser_started_at AS "browserStartedAt", browser_ended_at AS "browserEndedAt",
     requested_at AS "requestedAt", assigned_at AS "assignedAt", accepted_at AS "acceptedAt", resolved_at AS "resolvedAt"`;
@@ -147,6 +147,11 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
       return record;
     },
     async assignEscalation({ params, body }) {
+      const {rows:[item]}=await pool.query('SELECT call_id FROM swagat_escalations WHERE case_id=$1',[params.caseId]);
+      if (!item) reject(404, 'NOT_FOUND', 'Record unavailable.');
+      if (item.call_id.startsWith('exotel:') && !await canAssignExotel?.(body.assigneeId)) {
+        reject(409, 'EXOTEL_NURSE_UNAVAILABLE', 'Assign this call to the designated nurse while available for Exotel calls.');
+      }
       const { rows } = await pool.query(`UPDATE swagat_escalations SET assignee_id = $2, status = 'ASSIGNED', assigned_at = now()
         WHERE case_id = $1 AND status = 'OPEN' AND EXISTS (SELECT 1 FROM swagat_staff WHERE staff_id = $2 AND role = 'triage' AND enabled AND (swagat_escalations.department_id IS NULL OR swagat_escalations.department_id = ANY(coverage_departments)))
         RETURNING ${fields}`, [params.caseId, body.assigneeId]);

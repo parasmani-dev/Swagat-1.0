@@ -59,7 +59,9 @@ Existing doctor availability supports CSV download, validation and sync. A futur
 
 The account portal links to `/phone-call`, where callers can dial the configured `SWAGAT_RECEPTION_PHONE` (default `080 4027 0332`). Set `SWAGAT_PHONE_CALLS_ENABLED=false` to disable the dial action on a deployment. For browser voice setup, see [Browser voice deployment](BROWSER-VOICE-DEPLOYMENT.md).
 
-To send Exotel handoffs into the deployed reception queue, set a separate random `SWAGAT_PHONE_HANDOFF_SECRET` (at least 32 characters) in the account app on Render and in the Exotel agent's private environment. Set `SWAGAT_PHONE_HANDOFF_ORIGIN` on the agent to the account app's HTTPS origin, with no trailing slash. Restart the updated Exotel agent with `--handoff`. The supervisor can assign incoming cases in **Calls & handoffs** and the assigned nurse can accept them. The agent uses the same case to check acceptance before the existing Exotel transfer. These settings change handoff routing only.
+To send Exotel handoffs to Reception, set a separate random `SWAGAT_EXOTEL_HANDOFF_TOKEN` of at least 32 characters in the Render account app and the Exotel agent’s private environment. Set `SWAGAT_EXOTEL_NURSE_ID` in Render to the enabled triage staff ID whose phone is the sole member of the Exotel Connect group. Run one Render instance. The nurse opens `/triage` and selects **Available for Exotel calls**. The tab renews availability every eight seconds, and availability expires after twenty seconds. Reception assigns the case from **Calls & handoffs**. The agent can verify acceptance for the matching call and case for up to sixty seconds after the first request while the nurse is available.
+
+For Vernit’s laptop build, use its private `account.env` and `start-booking.ps1 -AccountBooking`. The standalone Exotel entry point in this repo also accepts `SWAGAT_PHONE_HANDOFF_ORIGIN` (the portal’s HTTPS origin) and `SWAGAT_EXOTEL_HANDOFF_TOKEN` when run with `--handoff`. Verify the shared setup with a fictional call, including a missed transfer, before using it in the demo.
 
 ## Checks and local rehearsal
 
