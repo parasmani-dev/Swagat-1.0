@@ -47,11 +47,24 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
     if(path==='/auth/config'&&request.method==='GET')return json(response,200,await accounts.config());
     if(path==='/index.html'&&request.method==='GET')return response.writeHead(302,{Location:'/patient'}).end();
     const token=cookieToken(request),session=token?await accounts.context(token):null;
+    const home={patient:'/patient',supervisor:'/reception',triage:'/nurse'};
+    const portal={patient:'patient',pin:'patient',reception:'supervisor',hospital:'supervisor',staff:'supervisor',supervisor:'supervisor',nurse:'triage',triage:'triage'}[path.slice(1).replace(/\.html$/,'')];
+    if(request.method==='GET'&&session&&portal&&portal!==session.user.role)return response.writeHead(302,{Location:home[session.user.role]}).end();
+    if(path==='/hospital-directory'&&request.method==='GET'){
+     const {hospitalFixture}=await import('../api/hospital/synthetic-fixtures.mjs');
+     return json(response,200,hospitalFixture.directory??[]);
+    }
+    if(path==='/auth/profile'&&request.method==='GET'){
+     if(session?.user.role!=='patient')throw new AccountError(403,'FORBIDDEN','Patient access required.');
+     const {rows}=await pool.query('SELECT name,mobile,gender,extract(year from age(date_of_birth))::int AS age FROM swagat_patients WHERE patient_id=$1',[session.user.patientId]);
+     return json(response,200,{...rows[0],patientId:session.user.patientId});
+    }
     if(path.startsWith('/auth/')){
      if(path==='/auth/me'&&request.method==='GET'){if(!session)return json(response,401,{message:'Sign in to continue.'});return json(response,200,{user:session.user,csrfToken:session.csrfToken});}
      if(request.method!=='POST')return json(response,405,{message:'Method not allowed.'});checkOrigin(request);
      const body=await readJson(request);const ip=request.socket.remoteAddress??'unknown';
      let result;
+     if(session&&(path==='/auth/login'||path.endsWith('/register')))throw new AccountError(409,'SIGNED_IN','Sign out before starting another session.');
      if(path==='/auth/login')result=await accounts.login(body,ip);
      else if(['/auth/patient/register','/auth/supervisor/register','/auth/triage/register'].includes(path))result=await accounts.register(body,path.split('/')[2],ip);
      else{
