@@ -20,6 +20,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./011-voice-pin.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./012-voice-memory.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./013-browser-handoff.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./018-browser-handoff-withdrawal.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./014-pin-enrollment.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./007-hospital-directory.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./010-schedule-allocations.sql', import.meta.url), 'utf8'));
@@ -33,6 +34,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
       await setup.query('UPDATE swagat_staff SET coverage_departments = $2 WHERE staff_id = $1', [member.staffId, member.coverageDepartmentIds ?? []]);
     }
     await setup.query(await readFile(new URL('./003-diagnostics.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./017-standalone-scan.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./004-report-delay.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./005-cancellation.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./006-appointment-notifications.sql', import.meta.url), 'utf8'));

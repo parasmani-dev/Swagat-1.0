@@ -12,8 +12,10 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
   const reportTime = (scan, order) => Date.parse(scan.endsAt) + (order.reportTurnaroundMinutes ?? 60) * 60000;
   const fits = (scan, review, order) => scan.startsAt.slice(0, 10) === review.startsAt.slice(0, 10)
     && reportTime(scan, order) + (order.reviewBufferMinutes ?? 10) * 60000 <= Date.parse(review.startsAt);
-  async function occupiedTimes(db, actor) {
-    const { rows } = await db.query("SELECT slot_id FROM swagat_appointments WHERE patient_id = $1 AND status <> 'CANCELLED'", [actor.id]);
+  async function occupiedTimes(db, actor, excludeId = null) {
+    const { rows } = await db.query(`SELECT slot_id FROM swagat_appointments WHERE patient_id = $1 AND status <> 'CANCELLED'
+      AND appointment_id IS DISTINCT FROM $2
+      UNION SELECT slot_id FROM swagat_slots WHERE allocated_patient_id=$1 AND allocation_status='booked'`, [actor.id, excludeId]);
     const occupied = rows.map(row => byId.get(row.slot_id)).filter(Boolean);
     return slot => occupied.some(item => Date.parse(item.startsAt) < Date.parse(slot.endsAt)
       && Date.parse(item.endsAt) > Date.parse(slot.startsAt));
@@ -50,16 +52,16 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
     const { rows: [link] } = await db.query('SELECT * FROM swagat_linked_bookings WHERE order_id = $1', [orderId]);
     if (!link) return null;
     const { rows } = await db.query(`SELECT ${appointmentFields} FROM swagat_appointments WHERE appointment_id IN ($1,$2)`, [link.scan_appointment_id, link.review_appointment_id]);
-    return { scan: rows.find(row => row.appointmentId === link.scan_appointment_id), review: rows.find(row => row.appointmentId === link.review_appointment_id) };
+    return { scan: rows.find(row => row.appointmentId === link.scan_appointment_id), review: rows.find(row => row.appointmentId === link.review_appointment_id) ?? null };
   }
   async function details(db, order) {
     const report = await adapter.getReportStatus(order.externalId, db);
     const booking = await linked(db, order.externalId);
     const readyAt = report.actualReadyAt ?? report.expectedReadyAt;
     const { rows: [followup] } = await db.query('SELECT case_id, active FROM swagat_diagnostic_cancellation_followups WHERE order_id = $1', [order.externalId]);
-    const requiresStaffFollowUp = Boolean(followup?.active || (booking && booking.review.status !== 'CANCELLED' && ['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status)));
-    const reviewNeedsReschedule = Boolean(booking && booking.review.status !== 'CANCELLED' && booking.scan.status !== 'CANCELLED' &&
-      (['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status) || !readyAt || Date.parse(readyAt) > Date.parse(byId.get(booking.review.slotId).startsAt)));
+    const requiresStaffFollowUp = Boolean(followup?.active || (booking?.review && booking.review.status !== 'CANCELLED' && ['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status)));
+    const reviewNeedsReschedule = Boolean(booking?.review && booking.review.status !== 'CANCELLED' && booking.scan.status !== 'CANCELLED' &&
+      (['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status) || !readyAt || Date.parse(readyAt) + (order.reviewBufferMinutes ?? 0) * 60000 > Date.parse(byId.get(booking.review.slotId).startsAt)));
     return { orderId: order.externalId, patientId: order.patientExternalId, report, scan: booking?.scan ?? null, review: booking?.review ?? null, reviewNeedsReschedule, requiresStaffFollowUp, staffFollowUpCaseId: followup?.case_id ?? null, reviewApproval: await currentReviewApproval(db, order.externalId) };
   }
   async function storeReport(db, orderId, report) {
@@ -94,18 +96,19 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
       if (order.scan) {
         const ready = Date.parse(order.report.actualReadyAt ?? order.report.expectedReadyAt);
         const scan = byId.get(order.scan.slotId);
-        const original = byId.get(order.review.slotId);
-        if (!original.serviceId) {
+        const original = byId.get(order.review?.slotId);
+        const overlaps = await occupiedTimes(pool, actor, order.review?.appointmentId);
+        if (original && !original.serviceId) {
           const { rows } = await pool.query("SELECT slot_id FROM swagat_appointments WHERE status <> 'CANCELLED'");
           const taken = new Set(rows.map(row => row.slot_id));
-          const overlaps = await occupiedTimes(pool, actor);
-          reviews = consultations.filter(slot => slot.doctorId === original.doctorId && !taken.has(slot.slotId)
-            && slotEligibility(slot, clock()) === 'available' && !overlaps(slot))
+          const availableIds = new Set((await pool.query("SELECT slot_id FROM swagat_slots WHERE allocation_status='available'")).rows.map(row => row.slot_id));
+          reviews = consultations.filter(slot => availableIds.has(slot.slotId) && slot.doctorId === original.doctorId && !taken.has(slot.slotId)
+            && slotEligibility(slot, clock()) === 'available')
             .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
         }
-        return reviews.filter(review => Date.parse(review.startsAt) >= ready + (order.reviewBufferMinutes ?? 10) * 60000)
+        return reviews.filter(review => !overlaps(review) && Date.parse(review.startsAt) >= ready + (order.reviewBufferMinutes ?? 10) * 60000)
           .sort((a, b) => Number(day(b) === day(scan)) - Number(day(a) === day(scan)))
-          .map(review => ({ scan, review, expectedReadyAt: new Date(ready).toISOString(),
+          .map(review => ({ scan, review, originalReview: original, expectedReadyAt: new Date(ready).toISOString(),
             approvalId: order.reviewApproval?.status === 'AWAITING_PATIENT' ? order.reviewApproval.approvalId : undefined }));
       }
       // Synthetic hospital assumption: one hour for processing after the scan.
@@ -140,7 +143,7 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
         const booking = await linked(db, order.externalId);
         const available = slots.filter(slot => slot.departmentId !== 'emergency-doctors' &&
           slotEligibility(slot, clock()) === 'available' && !occupied.has(slot.slotId));
-        if (booking && (booking.scan.status === 'CANCELLED' || booking.review.status === 'CANCELLED')) return [];
+        if (booking && (booking.scan.status === 'CANCELLED' || booking.review?.status === 'CANCELLED')) return [];
         if (!booking) return available.filter(slot => [order.serviceExternalId, order.relatedReviewServiceExternalId].includes(slot.serviceId));
         const readyAt = report.actualReadyAt ?? report.expectedReadyAt;
         if (!readyAt) return [];
@@ -153,24 +156,49 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
         const order = await orderFor(db, params.orderId, actor, true);
         return once(db, scope, { scanSlotId: body.scanSlotId, reviewSlotId: body.reviewSlotId, expectedReadyAt: body.expectedReadyAt,
           ...(body.existingAppointmentId && { existingAppointmentId: body.existingAppointmentId }) }, async () => {
-          if (await linked(db, order.externalId)) reject(409, 'ORDER_ALREADY_BOOKED', 'This order already has appointments.');
+          const booking = await linked(db, order.externalId);
+          if (booking) {
+            if (booking.review || !body.reviewSlotId || body.existingAppointmentId || body.scanSlotId !== booking.scan.slotId) {
+              reject(409, 'ORDER_ALREADY_BOOKED', 'This order already has appointments.');
+            }
+            const report = await adapter.getReportStatus(order.externalId, db);
+            if (booking.scan.status === 'CANCELLED' || ['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status)) {
+              reject(409, 'REPORT_STATE_CONFLICT', 'Contact staff about this scan.');
+            }
+            const review = slotOf(body.reviewSlotId, order.relatedReviewServiceExternalId);
+            const ready = Date.parse(report.actualReadyAt ?? report.expectedReadyAt);
+            if (!Number.isFinite(ready) || ready !== Date.parse(body.expectedReadyAt)
+                || Date.parse(review.startsAt) < ready + (order.reviewBufferMinutes ?? 10) * 60000) {
+              reject(409, 'REPORT_TIMING_CONFLICT', 'Check the current report estimate and choose a new review.');
+            }
+            if ((await occupiedTimes(db, actor))(review)) reject(409, 'PATIENT_OVERLAP', 'Another appointment overlaps this review.');
+            const outcome = await adapter.createBooking({ idempotencyKey: scope, patientExternalId: actor.id,
+              items: [slotItem(review)] }, db);
+            if (outcome.state !== 'confirmed') reject(409, outcome.failureCode ?? 'BOOKING_CONFLICT', 'This review is unavailable.');
+            await db.query('UPDATE swagat_linked_bookings SET review_appointment_id = $2 WHERE order_id = $1',
+              [order.externalId, outcome.savedBookings[0].bookingRef]);
+            return details(db, order);
+          }
           const scan = slotOf(body.scanSlotId, order.serviceExternalId);
+          if (Boolean(body.reviewSlotId) !== Boolean(body.expectedReadyAt) || (body.existingAppointmentId && !body.reviewSlotId)) {
+            reject(400, 'INVALID_INPUT', 'Supply the review slot and report estimate together.');
+          }
           const existing = body.existingAppointmentId && await existingReview(db, actor, body.existingAppointmentId, true);
-          const review = existing ? existing.slot : slotOf(body.reviewSlotId, order.relatedReviewServiceExternalId);
-          const expected = Date.parse(body.expectedReadyAt);
+          const review = existing ? existing.slot : body.reviewSlotId ? slotOf(body.reviewSlotId, order.relatedReviewServiceExternalId) : null;
+          const expected = review ? Date.parse(body.expectedReadyAt) : reportTime(scan, order);
           if (existing && (review.slotId !== body.reviewSlotId || !fits(scan, review, order) || expected !== reportTime(scan, order)
               || (await occupiedTimes(db, actor))(scan))) {
             reject(409, 'APPOINTMENT_CHANGED', 'Refresh the scan options before confirming.');
           }
-          if(order.reportTurnaroundMinutes!==undefined&&(expected<Date.parse(scan.endsAt)+order.reportTurnaroundMinutes*60000||Date.parse(review.startsAt)<expected+(order.reviewBufferMinutes??0)*60000))reject(409,'REPORT_TIMING_CONFLICT','Review must follow the scan, estimated report turnaround and review buffer.');
-          if (expected < Date.parse(scan.endsAt) || expected > Date.parse(review.startsAt)) reject(409, 'REPORT_TIMING_CONFLICT', 'Choose a review after the expected report-ready time.');
+          if(review && order.reportTurnaroundMinutes!==undefined&&(expected<Date.parse(scan.endsAt)+order.reportTurnaroundMinutes*60000||Date.parse(review.startsAt)<expected+(order.reviewBufferMinutes??0)*60000))reject(409,'REPORT_TIMING_CONFLICT','Review must follow the scan, estimated report turnaround and review buffer.');
+          if (review && (expected < Date.parse(scan.endsAt) || expected > Date.parse(review.startsAt))) reject(409, 'REPORT_TIMING_CONFLICT', 'Choose a review after the expected report-ready time.');
           const report = await adapter.getReportStatus(order.externalId, db);
           if (report.status !== 'ORDERED') reject(409, 'REPORT_STATE_CONFLICT', 'This order cannot be booked.');
           const outcome = await adapter.createBooking({ idempotencyKey: scope, patientExternalId: actor.id,
-            items: existing ? [slotItem(scan)] : [slotItem(scan), slotItem(review)] }, db);
+            items: existing || !review ? [slotItem(scan)] : [slotItem(scan), slotItem(review)] }, db);
           if (outcome.state !== 'confirmed') reject(409, outcome.failureCode ?? 'BOOKING_CONFLICT', outcome.failureMessage ?? 'Booking unavailable.');
           const scanBooking = outcome.savedBookings.find(item => item.slotExternalId === scan.slotId);
-          const reviewId = existing ? existing.appointment.appointmentId : outcome.savedBookings.find(item => item.slotExternalId === review.slotId).bookingRef;
+          const reviewId = existing ? existing.appointment.appointmentId : review ? outcome.savedBookings.find(item => item.slotExternalId === review.slotId).bookingRef : null;
           await db.query('INSERT INTO swagat_linked_bookings VALUES ($1,$2,$3)', [order.externalId, scanBooking.bookingRef, reviewId]);
           await storeReport(db, order.externalId, { ...report, status: 'SCHEDULED', expectedReadyAt: new Date(expected).toISOString(), updatedAt: new Date().toISOString(), isEstimate: true });
           return details(db, order);
@@ -204,7 +232,7 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
           updatedAt: new Date().toISOString(), isEstimate: body.status !== 'READY' };
         if (body.delayReason) report.delayReason = body.delayReason;
         await storeReport(db, order.externalId, report);
-        if (booking.review.status !== 'CANCELLED' && booking.scan.status !== 'CANCELLED') await reconcileReviewApproval(db, order, report, booking, byId.get(booking.review.slotId).startsAt);
+        if (booking.review && booking.review.status !== 'CANCELLED' && booking.scan.status !== 'CANCELLED') await reconcileReviewApproval(db, order, report, booking, byId.get(booking.review.slotId).startsAt);
         return details(db, order);
       });
     },
@@ -215,7 +243,8 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
         return once(db, scope, { scope: body.scope, reason: body.reason ?? null, ...(body.expectedScanSlotId ? { expectedScanSlotId: body.expectedScanSlotId } : {}), ...(body.expectedReviewSlotId ? { expectedReviewSlotId: body.expectedReviewSlotId } : {}) }, async () => {
           const booking = await linked(db, order.externalId);
           if (!booking) reject(409, 'ORDER_NOT_BOOKED', 'Book the diagnostic order first.');
-          const targets = body.scope === 'BOTH' ? [booking.scan, booking.review] : [body.scope === 'SCAN' ? booking.scan : booking.review];
+          if (body.scope === 'REVIEW' && !booking.review) reject(409, 'REVIEW_NOT_BOOKED', 'This order has no review.');
+          const targets = body.scope === 'BOTH' ? [booking.scan, booking.review].filter(Boolean) : [body.scope === 'SCAN' ? booking.scan : booking.review];
           const active = targets.filter(appointment => appointment.status !== 'CANCELLED');
           for (const appointment of targets) {
             const expected = appointment.appointmentId === booking.scan.appointmentId ? body.expectedScanSlotId : body.expectedReviewSlotId;
@@ -237,10 +266,10 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
           if (updated.scan.status === 'CANCELLED' && report.status !== 'CANCELLED') {
             await storeReport(db, order.externalId, { ...report, status: 'CANCELLED', updatedAt: new Date().toISOString(), isEstimate: false });
           }
-          if (updated.scan.status === 'CANCELLED' || updated.review.status === 'CANCELLED') {
+          if (updated.scan.status === 'CANCELLED' || updated.review?.status === 'CANCELLED') {
             await db.query("UPDATE swagat_review_approvals SET status = 'NO_LONGER_REQUIRED' WHERE order_id = $1 AND status = 'AWAITING_PATIENT'", [order.externalId]);
           }
-          const needsStaff = updated.scan.status === 'CANCELLED' && updated.review.status !== 'CANCELLED';
+          const needsStaff = updated.scan.status === 'CANCELLED' && updated.review && updated.review.status !== 'CANCELLED';
           const { rows: [followup] } = await db.query('SELECT case_id, active FROM swagat_diagnostic_cancellation_followups WHERE order_id = $1', [order.externalId]);
           if (needsStaff && !followup) {
             const caseId = randomUUID();
@@ -263,9 +292,10 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
           return once(db, scope, { slotId: body.slotId, ...(body.approvalId ? { approvalId: body.approvalId } : {}) }, async () => {
             const booking = await linked(db, order.externalId);
             if (!booking) reject(409, 'ORDER_NOT_BOOKED', 'Book the diagnostic order first.');
-            if (booking.review.status === 'CANCELLED' || booking.scan.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'Contact hospital staff regarding a cancelled diagnostic appointment.');
+            if (booking.review?.status === 'CANCELLED' || booking.scan.status === 'CANCELLED') reject(409, 'APPOINTMENT_CANCELLED', 'Contact hospital staff regarding a cancelled diagnostic appointment.');
             const report = await adapter.getReportStatus(order.externalId, db);
             if (['CANCELLED','REQUIRES_STAFF_REVIEW'].includes(report.status)) reject(409, 'REPORT_STATE_CONFLICT', 'Contact hospital staff before rescheduling.');
+            if (!booking.review) reject(409, 'REVIEW_NOT_BOOKED', 'This order has no review.');
             const original = byId.get(booking.review.slotId);
             const review = original.serviceId ? slotOf(body.slotId, order.relatedReviewServiceExternalId) : byId.get(body.slotId);
             if (!review || (!original.serviceId && (review.serviceId || review.doctorId !== original.doctorId))) {
@@ -280,7 +310,8 @@ export function createDiagnosticScheduling(pool, adapter, slots, reject, clock =
             if (booking.review.slotId !== review.slotId) {
               const {rows:[target]}=await db.query('SELECT allocation_status FROM swagat_slots WHERE slot_id=$1 FOR UPDATE',[review.slotId]);
               if(target?.allocation_status!=='available')reject(409,'SLOT_UNAVAILABLE','This review slot is allocated or blocked.');
-              if(await patientAllocationConflict(db,actor.id,[review],slots))reject(409,'PATIENT_OVERLAP','The patient has an overlapping external allocation.');
+              const overlaps = await occupiedTimes(db, actor, booking.review.appointmentId);
+              if (overlaps(review)) reject(409, 'PATIENT_OVERLAP', 'The patient has another appointment at this time.');
               await db.query('UPDATE swagat_appointments SET slot_id = $1 WHERE appointment_id = $2', [review.slotId, booking.review.appointmentId]);
               await emitAppointmentEvent(db, booking.review, 'appointment.rescheduled');
               if (approval?.status === 'AWAITING_PATIENT') await db.query("UPDATE swagat_review_approvals SET status = 'APPROVED', approved_slot_id = $2, approved_at = now() WHERE approval_id = $1", [approval.approvalId, review.slotId]);

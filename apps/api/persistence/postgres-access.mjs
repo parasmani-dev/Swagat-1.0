@@ -125,6 +125,17 @@ export function createPostgresAccess(pool, { provider, serviceToken, receptionPi
         WHERE call_id = $1 AND browser_started_at IS NOT NULL AND browser_ended_at IS NULL`, [body.callId]);
       return {ok: true};
     },
+    async cancelBrowserHandoff({ body }) {
+      const { rowCount } = await pool.query(`UPDATE swagat_escalations
+        SET status = 'RESOLVED', resolved_at = COALESCE(resolved_at, now()),
+            browser_cancelled_at = COALESCE(browser_cancelled_at, now()),
+            summary = 'Staff assistance withdrawn by the browser caller.'
+        WHERE call_id = $1 AND browser_started_at IS NOT NULL
+          AND (status = 'OPEN' OR browser_cancelled_at IS NOT NULL)`,
+      [body.callId]);
+      if (!rowCount) reject(409, 'CASE_STATE_CONFLICT', 'No open browser staff request to cancel.');
+      return {ok: true};
+    },
     async listEscalations({ actor }) {
       if (actor.role === 'supervisor') return (await pool.query(`SELECT ${fields} FROM swagat_escalations ORDER BY case_id`)).rows;
       if (actor.role === 'triage') return (await pool.query(`SELECT ${fields} FROM swagat_escalations WHERE assignee_id = $1 ORDER BY case_id`, [actor.id])).rows;

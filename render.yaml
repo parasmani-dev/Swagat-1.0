@@ -20,4 +20,6 @@ services:
         generateValue: true
       - key: SWAGAT_RECEPTION_PHONE
         value: 080 4027 0332
+      - key: SWAGAT_BROWSER_CALLS_ENABLED
+        value: "false"
       # Set SWAGAT_DEMO_CLOCK explicitly on the host only for a synthetic demo.

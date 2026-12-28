@@ -13,7 +13,7 @@ export async function reconcileReviewApproval(db, order, report, booking, review
   const orderId = order.externalId;
   const readyAt = report.actualReadyAt ?? report.expectedReadyAt;
   const blocked = ['CANCELLED', 'REQUIRES_STAFF_REVIEW'].includes(report.status);
-  const needsChange = !blocked && readyAt && Date.parse(readyAt) > Date.parse(reviewStartsAt);
+  const needsChange = !blocked && readyAt && Date.parse(readyAt) + (order.reviewBufferMinutes ?? 0) * 60000 > Date.parse(reviewStartsAt);
   const pending = await currentReviewApproval(db, orderId);
   let approval = pending;
   if (pending?.status === 'AWAITING_PATIENT' && (!needsChange || Date.parse(pending.readyAt) !== Date.parse(readyAt) || pending.originalSlotId !== booking.review.slotId)) {

@@ -15,8 +15,11 @@ export function createWebHandler({
   apiOrigin,
   patientApiOrigin = apiOrigin ?? 'http://127.0.0.1:4100',
   phoneNumber=process.env.SWAGAT_RECEPTION_PHONE??'080 4027 0332',
+  localVoiceUrl=process.env.SWAGAT_LOCAL_VOICE_URL,
+  deployedVoiceOrigin=null,
   environment=process.env.NODE_ENV??'development',
 } = {}) {
+  const calling = callingConfiguration({phoneNumber, localVoiceUrl});
   return async (request, response) => {
     response.setHeader('X-Content-Type-Options','nosniff');
     response.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
@@ -25,9 +28,33 @@ export function createWebHandler({
     response.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
     let pathname;
     try{pathname=decodeURIComponent(request.url.split('?')[0]);if(pathname.includes('\0')||pathname.includes('\\'))throw Error();}catch{return response.writeHead(400,jsonHeaders).end(JSON.stringify({message:'Invalid request path.'}));}
+    const host = request.headers.host?.split(':')[0];
+    if (deployedVoiceOrigin && ['/patient','/patient.html','/pin','/pin.html','/calling','/browser-call.html'].includes(pathname)) {
+      response.setHeader('Permissions-Policy','microphone=(self), camera=(), geolocation=()');
+      if (['/calling','/browser-call.html'].includes(pathname)) {
+        response.setHeader('Content-Security-Policy', response.getHeader('Content-Security-Policy')
+          .replace("connect-src 'self'", "connect-src 'self' " + deployedVoiceOrigin)
+          .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' blob:")
+          + "; worker-src 'self' blob:");
+      }
+    }
+    if (calling.browser.available && ['127.0.0.1','localhost'].includes(host)) {
+      if (['/patient','/patient.html','/pin','/pin.html','/calling','/browser-call.html'].includes(pathname)) {
+        response.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+      }
+      if (['/calling','/browser-call.html'].includes(pathname)) {
+        const scriptOrigin = new URL(calling.browser.callerUrl).origin;
+        const socketOrigin = scriptOrigin.replace('http:', 'ws:');
+        const policy = response.getHeader('Content-Security-Policy')
+          .replace("script-src 'self' 'unsafe-inline'", "script-src 'self' 'unsafe-inline' blob: " + scriptOrigin)
+          .replace("connect-src 'self'", "connect-src 'self' " + socketOrigin)
+          + "; worker-src 'self' blob:";
+        response.setHeader('Content-Security-Policy', policy);
+      }
+    }
     if(whatsappWebhook && pathname==='/webhooks/whatsapp')return whatsappWebhook(request,response);
     if(pathname==='/frontend-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify({environment,backendConfigured:!!patientApiOrigin,calling:'placeholder'}));
-    if(pathname==='/calling-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify(callingConfiguration({phoneNumber})));
+    if(pathname==='/calling-config'&&request.method==='GET')return response.writeHead(200,jsonHeaders).end(JSON.stringify(callingConfiguration({phoneNumber,localVoiceUrl})));
     if(pathname==='/patient-mode'&&request.method==='GET'){
       if(!patientApiOrigin)return response.writeHead(503,jsonHeaders).end(JSON.stringify({message:'Patient services are not connected yet. This frontend is ready for backend integration.'}));
       try{const upstream=await fetch(new URL('/health',patientApiOrigin),{signal:AbortSignal.timeout(5000)});if(!upstream.ok)throw Error();const health=await upstream.json();return response.writeHead(200,jsonHeaders).end(JSON.stringify({patientPin:!!health.patientPin,profile:health.profile,diagnostics:health.mode==='postgres',mode:health.mode}));}

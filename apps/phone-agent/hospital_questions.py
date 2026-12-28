@@ -5,6 +5,7 @@ import re
 from urllib.parse import urlencode
 
 from hospital_vocabulary import department_for
+from visit_navigation import describes_concern, visit_category
 from conversation import normalized, NUMBER_WORDS, requested_time
 
 # Public information only. Empty configuration means unknown, not unavailable.
@@ -23,6 +24,7 @@ TOPICS = {
 ACTIONS = ['info_' + key for key in TOPICS] + [
     'info_departments', 'info_doctors', 'info_count', 'info_booking_process',
     'info_private_records', 'info_change_booking', 'info_out_of_scope', 'info_help', 'info_availability',
+    'info_visit_options', 'info_visit_navigation',
 ]
 
 
@@ -39,6 +41,7 @@ class HospitalQuestions:
         self.availability_date = None
         self.availability_doctor = None
         self.pending_availability = None
+        self.awaiting_visit_concern = False
         self.offer = False
         self.facts = {
             'info_' + key.removeprefix('SWAGAT_FAQ_').lower(): value.strip()
@@ -85,7 +88,8 @@ class HospitalQuestions:
         self.evidence = None
         fallback = await self.retrieve(call, text, decision, directory)
         topic = decision['action'].removeprefix('info_')
-        if topic in {'medical', 'private_records', 'help', 'change_booking', 'out_of_scope', 'unsupported', 'incomplete'} or self.pending_availability:
+        if topic in {'medical', 'private_records', 'help', 'change_booking', 'out_of_scope', 'unsupported',
+                     'incomplete', 'visit_options', 'visit_navigation'} or self.pending_availability:
             return fallback
         context = {'topic': topic, 'department': (self.department or {}).get('name')}
         prior = self.history[-3:]
@@ -247,6 +251,82 @@ class HospitalQuestions:
                              'Booking ke liye patient ID batayein, doctor, date aur time choose karein aur details sunkar confirm karein.')
         if topic == 'help':
             return localized(lang, 'What kind of help do you need?', 'आपको किस तरह की मदद चाहिए?', 'Kis tarah ki help chahiye?')
+        if topic == 'visit_options':
+            return localized(lang, 'If your schedule is flexible, ask for the earliest available appointment. If you have a preferred day or time, tell me and I can check what’s available.',
+                             'अगर समय की पाबंदी नहीं है, तो सबसे पहले उपलब्ध अपॉइंटमेंट पूछें। अगर कोई दिन या समय पसंद है, तो बताइए, मैं उपलब्धता देख सकता हूँ।',
+                             'Agar aapka schedule flexible hai, toh earliest available appointment poochhein. Agar koi din ya time pasand hai, toh batayein, main availability check kar sakta hoon.')
+        if topic == 'visit_navigation':
+            self.department = None
+            category = visit_category(text) or call.visit_context
+            if category == 'chest_review':
+                return localized(lang,
+                                 'For chest pain now, call emergency services for care from an emergency physician at the nearest Emergency Department. If it has stopped, contact primary care promptly.',
+                                 'अगर अभी सीने में दर्द है, स्थानीय आपातकालीन सेवा को कॉल करें और नज़दीकी इमरजेंसी विभाग से मदद लें। अगर दर्द रुक गया है, जल्द सामान्य चिकित्सक से बात करें।',
+                                 'Agar abhi chest pain hai, local emergency services ko call karein aur nearest Emergency Department ke doctor se help lein. Agar ruk gaya hai, jaldi primary care doctor se baat karein.')
+            if category == 'fracture':
+                return localized(lang,
+                                 'An orthopedic doctor treats fractures. If this injury is new and hasn’t been assessed, seek urgent in-person care.',
+                                 'फ्रैक्चर के लिए हड्डी रोग विशेषज्ञ से मिलें। अगर चोट नई है और जाँच नहीं हुई है, तो जल्द अस्पताल में जाँच कराएँ।',
+                                 'Fracture ke liye orthopedic doctor se milein. Agar chot nayi hai aur check nahi hui hai, toh jaldi in-person care lein.')
+            if category == 'emergency':
+                return localized(lang,
+                                 'If this is happening now, call local emergency services immediately. Ask for an emergency physician at the nearest Emergency Department.',
+                                 'अगर अभी ऐसा हो रहा है, तो तुरंत स्थानीय आपातकालीन सेवा को कॉल करें। नज़दीकी इमरजेंसी विभाग के डॉक्टर से सहायता लें।',
+                                 'Agar abhi aisa ho raha hai, turant local emergency services ko call karein. Nearest Emergency Department ke doctor se help lein.')
+            if category == 'prompt_care':
+                return localized(lang,
+                                 'Please contact a primary care clinician or an urgent care service promptly so they can assess you and advise where to go.',
+                                 'जल्द सामान्य चिकित्सक या तत्काल देखभाल सेवा से संपर्क करें, ताकि वे जाँच करके बता सकें कि कहाँ जाना चाहिए।',
+                                 'Jaldi primary care doctor ya urgent care service se sampark karein. Woh assess karke bata sakte hain kahan jaana chahiye.')
+            departments = directory if directory is not None else await call.api.request('/directory/departments')
+            named_department = department_for(text, departments) if not category else None
+            if category == 'mixed':
+                self.awaiting_visit_concern = True
+                return localized(lang,
+                                 'Which symptom would you like help finding a doctor for first?',
+                                 'आप पहले किस लक्षण के लिए डॉक्टर ढूँढना चाहेंगे?',
+                                 'Aap pehle kis symptom ke liye doctor dhoondhna chahenge?')
+            if not category and not named_department and describes_concern(text):
+                self.awaiting_visit_concern = True
+                return localized(lang,
+                                 'What is the main symptom?',
+                                 'मुख्य लक्षण क्या है और शरीर के किस हिस्से में है?',
+                                 'Main symptom kya hai aur body ke kis hisse mein hai?')
+            specialties = {
+                'dermatology': 'Dermatology', 'orthopedics': 'Orthopedics', 'pediatrics': 'Pediatrics',
+                'ophthalmology': 'Ophthalmology', 'ent': 'ENT', 'dentistry': 'Dentistry',
+                'gynecology': 'Gynecology',
+            }
+            if not named_department and category in specialties:
+                specialty = specialties[category]
+                named_department = next((row for row in departments
+                                         if row['departmentId'] == category or row['name'].casefold() == specialty.casefold()), None)
+                if not named_department:
+                    return localized(lang,
+                                     f'For a routine visit, {specialty} may be a good starting point. I can’t find it in this hospital’s directory.',
+                                     f'सामान्य परामर्श के लिए {specialty} एक विकल्प है। यह अस्पताल की सूची में नहीं मिला।',
+                                     f'Routine visit ke liye {specialty} ek option hai. Yeh hospital directory mein nahi mila.')
+            self.department = named_department or next(
+                (row for row in departments if row['departmentId'] in {'general', 'general-medicine'}), None)
+            if not self.department:
+                return localized(lang,
+                                 'Which specialty are you looking for? I can check whether it’s in our hospital directory.',
+                                 'आप कौन सा विभाग ढूँढ रहे हैं? मैं अस्पताल की सूची में देख सकता हूँ।',
+                                 'Aap kaunsa department dhoondh rahe hain? Main hospital directory mein dekh sakta hoon.')
+            name = self.department['name']
+            if category == 'general':
+                return localized(lang, f'See a doctor in {name}.',
+                                 f'{name} के डॉक्टर से मिलें।',
+                                 f'{name} ke doctor se milein.')
+            self.pending_availability = {'departmentId': self.department['departmentId']}
+            if named_department:
+                return localized(lang, f'For a routine visit, you can start with {name}. What day should I check for an appointment?',
+                                 f'सामान्य परामर्श के लिए आप {name} से शुरू कर सकते हैं। अपॉइंटमेंट के लिए कौन सा दिन देखूँ?',
+                                 f'Routine visit ke liye aap {name} se shuru kar sakte hain. Appointment ke liye kaunsa din check karun?')
+            return localized(lang,
+                             f'For a general consultation, you can start with {name}. What day should I check for an appointment?',
+                             f'सामान्य परामर्श के लिए आप {name} से शुरू कर सकते हैं। अपॉइंटमेंट के लिए कौन सा दिन देखूँ?',
+                             f'General consultation ke liye aap {name} se shuru kar sakte hain. Appointment ke liye kaunsa din check karun?')
         if topic == 'private_records':
             return localized(lang, 'I cannot share private patient records on this call. Please use the hospital’s authorized records service.',
                              'इस कॉल पर निजी मरीज रिकॉर्ड साझा नहीं कर सकता। कृपया अस्पताल से संपर्क करें।',
@@ -257,9 +337,9 @@ class HospitalQuestions:
                              'Main nayi booking kar sakta hoon. Change ya cancel karne ke liye staff chahiye.')
         if topic == 'medical':
             self.offer = True
-            return localized(lang, 'I can help with appointments, but a clinician needs to answer medical questions. Would you like staff assistance?',
-                             'चिकित्सा संबंधी सवालों के लिए डॉक्टर की सलाह ज़रूरी है। क्या आपको स्टाफ की मदद चाहिए?',
-                             'Medical sawaal ke liye doctor ki advice chahiye. Staff ki help chahiye?')
+            return localized(lang, 'A clinician can answer medical and medication questions. I can help you book an appointment or request staff assistance. Which would you prefer?',
+                             'चिकित्सा और दवाओं से जुड़े सवालों के लिए डॉक्टर से बात करें। मैं अपॉइंटमेंट बुक करने या स्टाफ की मदद माँगने में सहायता कर सकता हूँ। आप क्या चाहेंगे?',
+                             'Medical aur medicine ke sawaalon ke liye doctor se baat karein. Main appointment book karne ya staff ki help maangne mein madad kar sakta hoon. Aap kya chahenge?')
         if topic == 'out_of_scope':
             return localized(lang, 'I can only help with hospital information, appointments and staff requests.',
                              'मैं सिर्फ अस्पताल की जानकारी, बुकिंग और स्टाफ सहायता में मदद कर सकता हूँ।',

@@ -47,10 +47,30 @@ export function createScheduleAllocations(pool,reject){
     async hospitalOverview(){
       const state=await snapshot();const byId=new Map(state.allocations.map(r=>[r.slot_id,r]));const appById=new Map(state.appointments.map(r=>[r.slot_id,r]));
       const {rows:events}=await pool.query('SELECT sequence,payload FROM swagat_events ORDER BY sequence DESC LIMIT 50');
+      const {rows:appointments}=await pool.query(`
+        SELECT a.appointment_id AS "appointmentId", a.patient_id AS "patientId", a.slot_id AS "slotId", a.status,
+          CASE WHEN l.scan_appointment_id=a.appointment_id THEN 'Scan'
+               WHEN l.review_appointment_id=a.appointment_id THEN 'Review'
+               ELSE 'Consultation' END AS kind,
+          e.confirmation AS "bookedAt"
+        FROM swagat_appointments a
+        LEFT JOIN swagat_linked_bookings l ON a.appointment_id IN (l.scan_appointment_id,l.review_appointment_id)
+        LEFT JOIN (
+          SELECT payload->>'appointmentId' AS appointment_id, MIN(payload->>'occurredAt') AS confirmation
+          FROM swagat_events WHERE payload->>'type'='appointment.confirmed'
+          GROUP BY payload->>'appointmentId'
+        ) e ON e.appointment_id=a.appointment_id
+        ORDER BY e.confirmation DESC NULLS LAST, a.appointment_id LIMIT 50
+      `);
+      const bookings=appointments.map(appointment=>{
+        const slot=canonical.get(appointment.slotId);
+        return {...appointment, doctorId:slot?.doctor_id??null, doctorName:slot?.doctor_name??null,
+          department:slot?.department_name??null, startsAt:slot?.start_iso??null};
+      });
       const {rows:accounts}=await pool.query("SELECT staff_id,enabled FROM swagat_staff WHERE role='triage'");
       const nurses=fixture.staff.filter(member=>member.role==='triage').map(member=>({staffId:member.staffId,name:member.name,enabled:accounts.find(account=>account.staff_id===member.staffId)?.enabled===true,coverageDepartmentIds:member.coverageDepartmentIds??[],dutyStatus:'NOT_CONFIGURED'}));
       const slots=[...canonical.values()].map(r=>({...r,booking_status:byId.get(r.slot_id)?.allocation_status??'available',patient_id:byId.get(r.slot_id)?.allocated_patient_id??'',application_status:appById.get(r.slot_id)?.status??null}));
-      return {hospital:fixture.hospital??{name:'Legacy test hospital',fictional:true},departments:fixture.departments,doctors:fixture.doctors,nurses,directory:fixture.directory??[],patients:await patients(),reservations:state.appointments,slots,events,storage:'postgresql',csv:toCsv(slots.map(({application_status:_status,...row})=>row))};
+      return {hospital:fixture.hospital??{name:'Legacy test hospital',fictional:true},departments:fixture.departments,doctors:fixture.doctors,nurses,directory:fixture.directory??[],patients:await patients(),reservations:state.appointments,slots,bookings,events,storage:'postgresql',csv:toCsv(slots.map(({application_status:_status,...row})=>row))};
     },
     async validateSchedule({body}){
       const rows=parse(body.csv);const state=await snapshot();const proposed=await changes(pool,rows,state);

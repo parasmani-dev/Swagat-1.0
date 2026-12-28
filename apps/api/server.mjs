@@ -357,6 +357,19 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
       }
       return {ok: true};
     },
+    cancelBrowserHandoff({ body }) {
+      const message = 'Staff assistance withdrawn by the browser caller.';
+      let cancelled = false;
+      for (const item of cases.values()) {
+        if (item.callId !== body.callId || !item.browserStartedAt) continue;
+        if (item.status === 'RESOLVED' && item.summary === message) cancelled = true;
+        if (item.status !== 'OPEN') continue;
+        Object.assign(item, { status: 'RESOLVED', summary: message, resolvedAt: new Date(clock()).toISOString() });
+        cancelled = true;
+      }
+      if (!cancelled) reject(409, 'CASE_STATE_CONFLICT', 'No open browser staff request to cancel.');
+      return {ok: true};
+    },
     listEscalations({ actor }) {
       if (actor.role === 'supervisor') return [...cases.values()];
       if (actor.role === 'triage') return [...cases.values()].filter(item => item.assigneeId === actor.id);

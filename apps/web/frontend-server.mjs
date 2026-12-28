@@ -8,7 +8,7 @@ export async function startFrontend({env=process.env}={}){
  if(!Number.isInteger(port)||port<0||port>65535)throw Error('PORT must be an integer between 0 and 65535.');
  let apiOrigin=null;
  if(env.SWAGAT_API_ORIGIN){const url=new URL(env.SWAGAT_API_ORIGIN);if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw Error('SWAGAT_API_ORIGIN must be an HTTP(S) origin without a path or credentials.');apiOrigin=url.origin;}
- const handler=createWebHandler({patientApiOrigin:apiOrigin,phoneNumber:env.SWAGAT_RECEPTION_PHONE??'080 4027 0332',environment:'production'});
+ const handler=createWebHandler({patientApiOrigin:apiOrigin,phoneNumber:env.SWAGAT_RECEPTION_PHONE??'080 4027 0332',localVoiceUrl:env.SWAGAT_LOCAL_VOICE_URL,environment:'production'});
  const server=createServer((request,response)=>{
   if(request.url?.split('?')[0]==='/health'&&['GET','HEAD'].includes(request.method)){response.writeHead(200,{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'});return response.end(request.method==='HEAD'?undefined:JSON.stringify({ok:true,service:'swagat-frontend',backendConfigured:!!apiOrigin,calling:'placeholder'}));}
   return handler(request,response);

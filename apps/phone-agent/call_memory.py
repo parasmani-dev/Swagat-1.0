@@ -137,8 +137,9 @@ def followup_field(text):
         'doctor': r'who am i (?:seeing|booked with)|who is my appointment with|which doctor|doctor(?: s)? name|with whom|'
                   r'(?:किस|kis) (?:doctor|डॉक्टर)(?: के पास(?: जाना)?| ke paas| से| se)?|'
                   r'(?:doctor|डॉक्टर) (?:का नाम|कौन|ka naam|kaun)|किससे(?: मिलना)?|कौन सा डॉक्टर',
-        'date': r'(?:(?:which|what) )?(?:day|date)|तारीख(?: क्या)?|किस तारीख(?: को)?|किस दिन|kaunsi date|kis din|date kya',
-        'time': r'(?:(?:which|what) )?time|kitne baje|कितने बजे|किस समय|समय|टाइम क्या|time kya|kis time(?: pe)?',
-        'summary': r'when is it|कब|kab|is it confirmed|पक्का हो गया|repeat|दोहराइए',
+        'date': r'(?:(?:which|what) )?(?:day|date)|तारीख(?: क्या| कौन सी| कौनसी)?|किस तारीख(?: को)?|किस दिन|'
+                r'(?:kaunsi date|date kaunsi)|kis din|date kya',
+        'time': r'(?:(?:which|what) )?time|kitne baje|कितने बजे|किस समय|समय|टाइम क्या|(?:time|timing) kya|kis time(?: pe)?',
+        'summary': r'when (?:is it|exactly)|कब|kab|is it confirmed|पक्का हो गया|repeat|दोहराइए',
     }
     return next((field for field, pattern in fields.items() if re.fullmatch(pattern, phrase)), None)

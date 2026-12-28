@@ -9,7 +9,18 @@ from hospital_vocabulary import department_for
 MONTHS_HI = 'जनवरी फरवरी मार्च अप्रैल मई जून जुलाई अगस्त सितंबर अक्टूबर नवंबर दिसंबर'.split()
 DAYS = 'monday tuesday wednesday thursday friday saturday sunday सोमवार मंगलवार बुधवार गुरुवार शुक्रवार शनिवार रविवार'.split()
 BOOK = re.compile(r'\b(?:book|booking|schedule|appointment)\b|बुक|अपॉइंटमेंट')
+IMAGING = re.compile(r'\b(?:radiology|radiologist|imaging|scans?|x\s*ray|mri|ct|ultrasound|sonography|mammogram|pet scan|fluoroscopy|dexa)\b|रेडियोलॉजी|स्कैन|एक्स[ -]?रे|एमआरआई|एम आर आई|सीटी|अल्ट्रासाउंड|सोनोग्राफी')
 EXCLUDE = re.compile(r'\b(?:cancel|not|reschedule|staff|nurse|urgent|emergency|ambulance|booked|scan|x ray)\b|रद्द|मत करो|नहीं करना|स्टाफ|नर्स|तुरंत|आपातकाल|स्कैन')
+
+
+def imaging_booking(text):
+    phrase = normalized(text)
+    if not IMAGING.search(phrase) or EXCLUDE.search(IMAGING.sub('', phrase)):
+        return False
+    if re.search(r'\b(?:where|floor|directions|cost|price|report|results|prepare|what is|how does)\b|कहाँ|कहां|मंजिल|रिपोर्ट|कितने पैसे', phrase):
+        return False
+    return bool(BOOK.search(phrase) or IMAGING.fullmatch(phrase) or re.search(
+        r'\b(?:need|want|availab\w*|possible|can i get|can i have|karwana|karana|chahiye)\b|करवान[ाी]|करान[ाी]|चाहिए', phrase))
 CLOCK = re.compile(
     r'(?<![\w:])(?:(?:सुबह|शाम|रात|दोपहर|subah|shaam|dopahar|morning|afternoon|evening)\s+)?'
     r'(?:\d{1,2}(?::\d\d)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|एक|दो|तीन|चार|पाँच|छह|सात|आठ|नौ|दस|ग्यारह|बारह)'
@@ -64,7 +75,7 @@ def named_doctor(phrase, doctors):
 
 async def location_reply(text, call, api):
     phrase = normalized(text)
-    if not re.search(r'\b(?:floor|wing|location|where|kahan|kidhar|manzil)\b|मंजिल|मंज़िल|फ्लोर|कहाँ|कहां|किधर|किस तल', phrase):
+    if not re.search(r'\b(?:floor|wing|location|directions|where|kahan|kidhar|manzil)\b|मंजिल|मंज़िल|फ्लोर|कहाँ|कहां|किधर|किस तल', phrase):
         return None
     if re.search(r'\b(?:staff|nurse|urgent|ambulance)\b|तुरंत|मदद|स्टाफ|नर्स', phrase):
         return None
@@ -72,9 +83,14 @@ async def location_reply(text, call, api):
         return None
     departments = call.departments or await api.request('/directory/departments')
     target = department_for(phrase, departments)
-    slug = target['departmentId'] if target else None
-    if not slug and re.fullmatch(r'(?:which|what) (?:floor|wing)(?: is it on)?|किस (?:मंजिल|फ्लोर) पर|कौन से floor पे है', phrase):
-        slug = (call.questions.department or {}).get('departmentId') or call.department_id
+    slug = 'radiology' if IMAGING.search(phrase) else target['departmentId'] if target else None
+    if not slug and re.fullmatch(
+            r'(?:(?:and|aur|और) )?(?:(?:which|what|kaunse|kaun se|kis) )?(?:floor|wing)'
+            r'(?: is it (?:on|in)| mein| me| pe| par)?|'
+            r'किस (?:मंजिल|फ्लोर) पर|कौन से floor पे है', phrase):
+        if getattr(call.questions, 'focus', None) == 'info_location':
+            slug = getattr(call.questions, 'location_id', None)
+        slug = slug or (call.questions.department or {}).get('departmentId') or call.department_id
     if not slug and not re.search(r'\b(?:pharmacy|reception|cafeteria|physiotherapy|icu|parking)\b', phrase):
         return None
     locations = await api.request('/directory/locations')
@@ -84,12 +100,15 @@ async def location_reply(text, call, api):
     row = next((r for r in locations if r['departmentId'] == slug), None)
     if not row:
         return None
+    target = next((department for department in departments if department['departmentId'] == slug), None)
     if call.state == 'confirm':
         call.interrupt()
         call.selected = None
         call.state = 'slots'
     call.last_action = 'info_location'
     call.questions.pending_availability = None
+    call.questions.location_id = slug
+    call.questions.directory_focus = target['departmentId'] if target else None
     if target:
         call.questions.department = target
     name = target['name'] if target and target['departmentId'] == slug else row['name']
