@@ -245,7 +245,7 @@ fetch('/patient-mode').then(response => response.json()).then(async mode => {
     submit.textContent = 'Sign in';
   }
   submit.disabled = false;
-}).catch(showError);
+}).catch(showError).finally(()=>document.documentElement.classList.remove('session-pending'));
 form.addEventListener('submit', async event => {
   event.preventDefault();
   submit.disabled = true;
@@ -294,4 +294,5 @@ signOut.addEventListener('click', () => {
   submit.textContent = pinMode ? 'Sign in' : 'Send verification';
   status.className = 'notice';
   status.textContent = 'Sign in with your patient ID.';
+  location.replace('/workspaces.html#workspaces');
 });
