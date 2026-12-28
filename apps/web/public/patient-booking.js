@@ -61,17 +61,28 @@ find.onclick=async()=>{
   slots.replaceChildren();
   if(!rows.length){slots.textContent='No available appointments for this doctor.';return;}
   const groups=Object.groupBy(rows,row=>new Date(row.startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'full'}));
+  const title=document.createElement('h3');title.textContent='Choose a date';title.className='booking-step-title';slots.append(title);
+  const hint=document.createElement('p');hint.className='booking-date-hint';hint.textContent='Scroll to see more dates →';slots.append(hint);
+  const dates=document.createElement('div');dates.className='booking-dates';slots.append(dates);
+  const day=document.createElement('section');day.className='booking-day';day.hidden=true;slots.append(day);
   for(const [date,daySlots] of Object.entries(groups)){
-   const group=document.createElement('section');group.className='booking-day';
-   const heading=document.createElement('h3');heading.textContent=date;group.append(heading);
-   const choices=document.createElement('div');choices.className='booking-times';
-   for(const row of daySlots){
+   const dateButton=document.createElement('button');dateButton.type='button';dateButton.className='booking-date';
+   dateButton.textContent=date+' · '+daySlots.length+' times';dateButton.setAttribute('aria-pressed','false');
+   dateButton.onclick=()=>{
+    dates.querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button===dateButton)));
+    review.hidden=true;selectedSlot=null;bookingKey=null;
+    day.replaceChildren();day.hidden=false;
+    const heading=document.createElement('h3');heading.textContent='Available times · '+date;day.append(heading);
+    const choices=document.createElement('div');choices.className='booking-times';
+    for(const row of daySlots){
     const button=document.createElement('button');button.type='button';button.className='slot';
     button.textContent=new Date(row.startsAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
     button.onclick=()=>{slots.querySelectorAll('.slot').forEach(choice=>choice.setAttribute('aria-pressed',String(choice===button)));showReview(row);};
     choices.append(button);
-   }
-   group.append(choices);slots.append(group);
+    }
+    day.append(choices);
+   };
+   dates.append(dateButton);
   }
  }catch(error){if(version===selectionVersion)showError(error);}finally{find.disabled=false;}
 };
