@@ -15,22 +15,73 @@ export function disclosure(title, count) {
 
 export function renderDirectory(target, rows, departments, doctors = []) {
   target.replaceChildren();
+  const filters = document.createElement('div');
+  filters.className = 'directory-filters';
+  const floorFilter = document.createElement('select');
+  const wingFilter = document.createElement('select');
+  floorFilter.setAttribute('aria-label','Filter hospital directory by floor');
+  wingFilter.setAttribute('aria-label','Filter hospital directory by wing');
+  for (const [select,label,values] of [[floorFilter,'All floors',rows.map(row=>row.floor_label)],[wingFilter,'All wings',rows.map(row=>row.zone_wing)]]) {
+    select.append(new Option(label,''));
+    [...new Set(values.filter(Boolean))].sort().forEach(value=>select.append(new Option(value,value)));
+  }
+  filters.append(floorFilter,wingFilter);
+  target.append(filters);
   const groups = new Map(departments.map(d => [d.departmentId, {name:d.name, locations:[]}]));
   for (const row of rows) {
     if (!groups.has(row.department_slug)) groups.set(row.department_slug, {name:row.department_slug.replaceAll('-', ' '), locations:[]});
     groups.get(row.department_slug).locations.push(row);
   }
-  for (const [departmentId,{name, locations}] of groups) {
-    const group = disclosure(name, locations.length + (locations.length === 1 ? ' location' : ' locations'));
-    if (!locations.length) group.append(element('p', 'Location details pending.'));
-    for (const row of locations) {
-      const entry = document.createElement('article');
-      entry.append(element('strong',row.name), element('p',[row.floor_label,row.zone_wing,row.capacity_or_beds].filter(Boolean).join(' · ')));
-      entry.append(element('p',[row.assigned_doctors,row.shift_hours].filter(Boolean).join(' · ')),element('small',row.accessibility_notes));
-      group.append(entry);
-    }
+  const categories = new Map();
+  const categoryFor = area => {
+    if (/Outpatient|Emergency/.test(area)) return 'Outpatient & emergency';
+    if (/Critical|Inpatient|Surgical/.test(area)) return 'Inpatient & critical care';
+    if (/Diagnostics|Sample Collection/.test(area)) return 'Diagnostics & imaging';
+    if (/Clinical Support|Pharmacy|Rehabilitation|Maternal/.test(area)) return 'Treatment & patient support';
+    return 'Visitor services & facilities';
+  };
+  for (const [departmentId,department] of groups) {
+    const category = categoryFor(department.locations[0]?.area_type ?? 'Outpatient');
+    if (!categories.has(category)) categories.set(category, []);
+    categories.get(category).push([departmentId,department]);
+  }
+  for (const [category,entries] of categories) {
+    const section = disclosure(category, entries.length + ' departments & services');
+    section.classList.add('directory-category');
+    if (!target.querySelector('.directory-category')) section.open = true;
+    const grid = document.createElement('div');
+    grid.className = 'directory-grid';
+    for (const [departmentId,{name,locations}] of entries) {
+      const group = disclosure(name, locations.length + (locations.length === 1 ? ' location' : ' locations'));
+      group.classList.add('directory-department');
+      group.dataset.floors = JSON.stringify(locations.map(row=>row.floor_label));
+      group.dataset.wings = JSON.stringify(locations.map(row=>row.zone_wing));
+      const summary = group.querySelector('summary');
+      summary.replaceChildren();
+      summary.append(element('span',category.toUpperCase()));
+      summary.append(element('strong',name));
+      const tags = document.createElement('span');
+      tags.className = 'directory-tags';
+      for (const value of [...new Set(locations.flatMap(row=>[row.floor_label,row.zone_wing]).filter(Boolean))].slice(0,2)) tags.append(element('small',value));
+      summary.append(tags);
+      summary.append(element('small',locations.length+' '+(locations.length===1?'location':'locations')+' · View details'));
+      for (const row of locations) {
+        const location = disclosure(row.name, [row.floor_label,row.zone_wing].filter(Boolean).join(' · '));
+        location.classList.add('directory-location');
+        const facts = document.createElement('dl');
+        for (const [label,value] of [['Floor',row.floor_label],['Wing',row.zone_wing],['Capacity / rooms',row.capacity_or_beds],['Hours',row.shift_hours],['Assigned doctors',row.assigned_doctors],['Access',row.accessibility_notes]]) {
+          if (!value) continue;
+          const pair = document.createElement('div');
+          pair.append(element('dt',label),element('dd',value));
+          facts.append(pair);
+        }
+        location.append(facts);
+        group.append(location);
+      }
+      if (!locations.length) group.append(element('p', 'Location details pending.'));
     for (const doctor of doctors.filter(d=>d.departmentId===departmentId)) {
       const availability = disclosure(doctor.name,'Available appointments');
+      availability.classList.add('directory-doctor');
       availability.addEventListener('toggle',async () => {
         if (!availability.open || availability.dataset.loaded) return;
         availability.dataset.loaded = 'loading';
@@ -54,8 +105,25 @@ export function renderDirectory(target, rows, departments, doctors = []) {
       });
       group.append(availability);
     }
-    target.append(group);
+      grid.append(group);
+    }
+    section.append(grid);
+    target.append(section);
   }
+  function applyFilters() {
+    for (const section of target.querySelectorAll('.directory-category')) {
+      let visible = 0;
+      for (const card of section.querySelectorAll('.directory-department')) {
+        const floors=JSON.parse(card.dataset.floors),wings=JSON.parse(card.dataset.wings);
+        card.hidden=!!((floorFilter.value&&!floors.includes(floorFilter.value))||(wingFilter.value&&!wings.includes(wingFilter.value)));
+        if (!card.hidden) visible++;
+      }
+      section.hidden=!visible;
+      if (floorFilter.value||wingFilter.value) section.open=!!visible;
+    }
+  }
+  floorFilter.onchange=applyFilters;
+  wingFilter.onchange=applyFilters;
 }
 
 async function read(path) {

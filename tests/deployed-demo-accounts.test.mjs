@@ -14,7 +14,7 @@ test('production demo accounts provision once, enforce roles and persist through
  const config=(await call('/auth/config')).data;assert.equal(config.demoAccountsEnabled,true);assert.equal(config.passwordMinLength,12);assert.equal(config.loginPasswordMinLength,6);assert.equal(config.firstSupervisorSetupAvailable,false);
  const sessions=[];
  for(const target of DEMO_ACCOUNTS){
-  const session=await call('/auth/login',{body:{email:target.email,password:DEMO_PASSWORD,role:target.role}});assert.equal(session.status,200,target.email);assert.match(session.cookieHeader,/; Secure/);assert.match(session.cookieHeader,/HttpOnly/);assert.equal(session.data.user.role,target.role);
+  const session=await call('/auth/login',{body:{...(target.role==='patient'?{patientId:target.patientId}:{email:target.email}),password:DEMO_PASSWORD,role:target.role}});assert.equal(session.status,200,target.email);assert.match(session.cookieHeader,/; Secure/);assert.match(session.cookieHeader,/HttpOnly/);assert.equal(session.data.user.role,target.role);
   if(target.patientId)assert.equal(session.data.user.patientId,target.patientId);
   if(target.staffId)assert.equal(session.data.user.staffId,target.staffId);
   assert.equal((await call(target.role==='patient'?'/patient-api/appointments':target.role==='triage'?'/v1/escalations':'/v1/staff/hospital',{session})).status,200);

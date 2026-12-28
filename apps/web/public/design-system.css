@@ -32,3 +32,137 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 #patient-directory summary:hover,.record-group summary:focus-visible{background:var(--muted-bg)}
 
 .directory-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.6rem;max-height:16rem;overflow:auto;padding:1rem;list-style:none;font:12px var(--mono)}
+.directory-category{border:1px solid var(--border);border-radius:16px;padding:0 1rem;margin:1rem 0;background:var(--card)}
+.directory-category>summary{font-size:1.1rem;padding:1.2rem .4rem}
+.directory-category>summary small{display:inline-block;margin-top:.3rem}
+.directory-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:.8rem;padding:.2rem 0 1rem}
+.directory-department{border:1px solid var(--border);border-radius:16px;padding:.4rem 1rem;background:var(--bg)}
+.directory-department>summary{min-height:3rem}
+.directory-location{border-top:1px solid var(--border);padding:.4rem 0}
+.directory-location>summary{font-size:.9rem}
+.directory-location dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem;margin:.8rem 0}
+.directory-location dt{font:10px var(--mono);color:var(--muted);text-transform:uppercase}
+.directory-location dd{margin:.25rem 0 0;font:500 .9rem var(--display);overflow-wrap:anywhere}
+.directory-doctor{padding:.3rem 0}
+.booking-card{margin:1.5rem 0}
+.booking-intro{color:var(--muted);font-family:var(--serif);font-size:1.05rem}
+.booking-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:1.5rem 0}
+.booking-fields label{display:grid;gap:.5rem}
+.booking-day{border-top:1px solid var(--border);margin-top:1.5rem;padding-top:1rem}
+.booking-day h3{font:500 1rem var(--display);margin:0 0 .8rem}
+.booking-times{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:.6rem}
+.booking-times .slot{min-height:48px;background:var(--card);color:var(--fg);border:1px solid var(--border)}
+.booking-times .slot[aria-pressed=true]{background:var(--accent);border-color:var(--fg);color:#000}
+.booking-review{margin-top:1.5rem;padding:1.5rem;border:1px solid var(--border);border-top:4px solid var(--accent);background:var(--card);border-radius:16px}
+.booking-review[hidden]{display:none}
+.booking-review>small{font:11px var(--mono);color:var(--muted)}
+.booking-review dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.booking-review dt{font:11px var(--mono);color:var(--muted)}
+.booking-review dd{margin:.3rem 0 0;font:500 1rem var(--display)}
+.booking-review-actions{display:flex;gap:.7rem;flex-wrap:wrap}
+@media(max-width:767px){.booking-fields,.booking-review dl{grid-template-columns:1fr}.booking-review-actions button{width:100%}}
+.directory-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem;margin:1rem 0}
+.directory-filters select{width:100%;min-height:44px;background:var(--card);color:var(--fg);border:1px solid var(--border);font:12px var(--mono);padding:.6rem}
+.directory-category[hidden],.directory-department[hidden]{display:none}
+.directory-department{padding:0;overflow:hidden;border-color:var(--border);transition:border-color .15s,transform .15s}
+.directory-department:hover{border-color:var(--fg);transform:translateY(-2px)}
+.directory-department>summary{display:flex;flex-direction:column;align-items:flex-start;gap:.9rem;padding:1.15rem;min-height:175px;background:var(--card);list-style:none;cursor:pointer}
+.directory-department>summary::-webkit-details-marker{display:none}
+.directory-department>summary>span:first-child{font:10px var(--mono);letter-spacing:.08em;color:var(--muted)}
+.directory-department>summary>strong{font:600 1.15rem var(--display);line-height:1.25;letter-spacing:-.03em}
+.directory-department>summary>small:last-child{margin-top:auto;font:10px var(--mono);color:var(--muted)}
+.directory-tags{display:flex;flex-wrap:wrap;gap:.4rem}
+.directory-tags small{border:1px solid var(--border);border-radius:999px;padding:.3rem .55rem;font:10px var(--mono);color:var(--fg)}
+.directory-department[open]{border-color:var(--fg)}
+.directory-department>.directory-location,.directory-department>.directory-doctor,.directory-department>p{margin:.5rem 1.1rem}
+.directory-category>summary{font:600 1.2rem var(--display)}
+.directory-category>summary small{font:10px var(--mono);color:var(--muted)}
+@media(max-width:767px){.directory-filters{grid-template-columns:1fr}.directory-department>summary{min-height:150px}}
+.patient-page[hidden]{display:none!important}
+.patient-page{max-width:100%;animation:patient-page-in .18s ease-out}
+@keyframes patient-page-in{from{opacity:.6;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.patient-page{animation:none}}
+.booking-step-title{font:600 1.2rem var(--display);margin:1.5rem 0 .8rem}
+.booking-date-hint{font:11px var(--mono);color:var(--muted);margin:-.25rem 0 .8rem}
+#booking-slots{display:block;max-height:none;overflow:visible}
+.booking-dates{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(160px,1fr);gap:.65rem;overflow-x:auto;overscroll-behavior-inline:contain;padding-bottom:.6rem;scroll-snap-type:x proximity}
+.booking-date{min-height:64px;text-align:left;background:var(--card);color:var(--fg);border:1px solid var(--border);padding:.8rem 1rem;font:500 .95rem var(--display)}
+.booking-date{scroll-snap-align:start}
+.booking-date[aria-pressed=true]{background:var(--accent);color:#000;border-color:#000}
+.booking-day[hidden]{display:none}
+.booking-day{margin-top:1.6rem}
+.booking-day .booking-times{grid-template-columns:repeat(auto-fill,minmax(min(100%,145px),1fr))}
+.booking-day .slot{font:500 1rem var(--mono);text-align:center;min-height:58px}
+.recent-bookings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:1rem;margin-top:1.2rem}
+.recent-booking{border:1px solid var(--border);border-radius:16px;background:var(--card);padding:1.25rem;min-width:0}
+.recent-booking-head{display:flex;align-items:flex-start;justify-content:space-between;gap:.8rem;flex-wrap:wrap}
+.recent-booking-head strong{font:600 1.1rem var(--display)}
+.recent-booking p{font:1rem var(--serif);line-height:1.5;margin:1rem 0}
+.recent-booking small{font:10px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.ds-sidebar-bottom .ds-sign-out,.ds-sidebar-bottom .ds-switch-account{width:100%;min-height:44px;margin-top:.5rem}
+.ds-sidebar-bottom .ds-switch-account{background:var(--accent);border-color:var(--accent);color:#000}
+.is-auth .ds-switch-account,.is-auth .ds-sign-out{display:none}
+.ds-topbar #sign-out,.ds-content>#sign-out,.ds-content>#nurse-clear{display:none}
+#roster{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-top:1.3rem}
+#roster .roster-card{min-width:0;border:1px solid var(--border);border-radius:16px;background:var(--card);padding:0;overflow:hidden}
+#roster .roster-card:hover{border-color:var(--fg)}
+#roster .roster-card[open]{grid-column:1/-1}
+#roster .roster-card summary{display:flex;flex-direction:column;align-items:flex-start;gap:.8rem;min-height:190px;padding:1.2rem;list-style:none;text-transform:none}
+#roster .roster-card summary::-webkit-details-marker{display:none}
+#roster .roster-card summary:hover{background:var(--muted-bg)}
+#roster .roster-eyebrow{font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+#roster .roster-card summary strong{font:600 1.25rem var(--display);letter-spacing:-.03em}
+#roster .roster-counts{display:flex;flex-wrap:wrap;gap:.4rem}
+#roster .roster-counts span{font:10px var(--mono);padding:.3rem .6rem;border:1px solid var(--border);border-radius:999px}
+#roster .roster-counts span:first-child{background:var(--accent);border-color:var(--accent);color:#000}
+#roster .roster-card summary small{margin:auto 0 0;color:var(--muted)}
+#roster .roster-card table{width:100%}
+@media(max-width:1023px){#roster{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){#roster{grid-template-columns:1fr}}
+:root{--sidebar:148px}
+.ds-sidebar{padding:18px 8px;gap:12px}
+.ds-sidebar .ds-brand{justify-content:center;gap:6px;font-size:20px;letter-spacing:-1px;padding:4px 0 10px}
+.ds-sidebar .ds-brand i{width:26px;height:26px;font-size:21px}
+.ds-sidebar .ds-workspace-label{text-align:center;padding:0 3px}
+.ds-sidebar nav{gap:3px}
+.ds-sidebar nav a,.ds-sidebar nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:5px;min-height:66px;padding:7px 6px;font:500 12px/1.25 var(--display);border-radius:16px}
+.ds-sidebar nav button[data-icon]:before{width:auto;font:23px/1 var(--display)}
+.ds-sidebar nav .ds-nav-icon{width:auto;font-size:23px;line-height:1}
+.ds-sidebar nav .active,.ds-sidebar nav [aria-current=page]{background:var(--accent);color:#000}
+.ds-sidebar-bottom{text-align:center;padding-top:16px}
+.ds-sidebar-bottom .ds-home-link{margin-bottom:8px}
+.ds-sidebar-bottom p{font-size:10px;line-height:1.4;margin:8px 0}
+.ds-sidebar-bottom .ds-sign-out,.ds-sidebar-bottom .ds-switch-account{font:11px var(--mono);white-space:normal;min-height:44px;padding:8px}
+@media(max-width:767px){.ds-sidebar{width:min(var(--sidebar),85vw)}.ds-sidebar nav a,.ds-sidebar nav button{min-height:68px}}
+.ds-sidebar nav a,.ds-sidebar nav button{font-size:12px;line-height:1.2;gap:6px;min-height:68px;padding:8px 5px}
+.ds-sidebar nav .ds-nav-icon{display:grid;place-items:center;width:22px;height:22px;flex:none}
+.ds-sidebar nav .ds-nav-icon svg{display:block;width:22px;height:22px}
+.ds-sidebar nav .active{font-weight:700}
+.calls-intro{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}
+.calls-intro small{font:10px var(--mono);letter-spacing:.09em;color:var(--muted)}
+.calls-intro h2{font:600 25px/1.15 var(--display);letter-spacing:-.035em;margin:.5rem 0}
+.calls-intro p{font:16px/1.5 var(--serif);color:var(--muted);margin:0}
+.calls-live{white-space:nowrap;border:1px solid var(--border);border-radius:999px;padding:7px 11px;font:11px var(--mono);color:var(--fg)}
+#calls #call-metrics{margin:0 0 1.5rem}
+#calls #call-metrics .metric{border-radius:14px}
+#calls #call-metrics .metric span{text-transform:capitalize}
+.calls-toolbar{display:flex;align-items:end;justify-content:space-between;gap:1rem;padding:1.25rem 0;border-top:1px solid var(--border)}
+.calls-toolbar h3{font:600 18px var(--display);margin:0 0 .25rem}
+.calls-toolbar p{font:11px/1.5 var(--mono);color:var(--muted);margin:0}
+.calls-toolbar label{font:11px var(--mono);color:var(--muted);min-width:190px}
+.calls-toolbar select{margin:.35rem 0 0;max-width:none}
+#handoff-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.handoff-card{border:1px solid var(--border);background:var(--card);border-radius:16px;padding:1.25rem;min-width:0;display:flex;flex-direction:column;gap:1rem}
+.handoff-card-head{display:flex;justify-content:space-between;gap:.75rem;align-items:flex-start}
+.handoff-card-head small{font:10px var(--mono);letter-spacing:.08em;color:var(--muted)}
+.handoff-card h4{font:600 17px/1.3 var(--display);margin:.4rem 0 0;overflow-wrap:anywhere}
+.handoff-badges{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.35rem;flex-shrink:0}
+.handoff-status{background:var(--muted-bg);color:var(--fg);font:10px var(--mono);border-radius:999px;padding:5px 8px;white-space:nowrap;text-transform:capitalize}
+.handoff-status[data-status="OPEN"]{background:var(--accent);color:#000}
+.handoff-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.8rem;padding:1rem 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.handoff-facts>div{min-width:0}.handoff-facts span{display:block;color:var(--muted);font:10px var(--mono);margin-bottom:.35rem}.handoff-facts strong,.handoff-facts code{font:500 12px/1.35 var(--display);overflow-wrap:anywhere}
+.handoff-facts>div:last-child{grid-column:1/-1}
+.handoff-lifecycle{font:12px/1.5 var(--serif);color:var(--muted)}.handoff-lifecycle p{margin:0 0 .4rem}.handoff-lifecycle ol{margin:.5rem 0 0;padding-left:1.2rem}.handoff-lifecycle small{font:10px var(--mono)}
+.handoff-note{font:12px/1.4 var(--display);margin:0}.handoff-action{display:flex;align-items:end;gap:.8rem;margin-top:auto}.handoff-action label{flex:1}.handoff-action select{margin:.35rem 0 0}.handoff-action button{white-space:nowrap}
+.calls-footnote{font:12px/1.5 var(--serif);color:var(--muted);border-top:1px solid var(--border);padding-top:1rem;margin:1.5rem 0 0}
+@media(max-width:900px){#handoff-list{grid-template-columns:1fr}.calls-toolbar{align-items:stretch;flex-direction:column}.calls-toolbar label{min-width:0}}

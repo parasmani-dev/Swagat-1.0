@@ -2,15 +2,15 @@
 
 These are deliberately public credentials for the fictional Care dataset. You and your teammates can use the same deployed application URL from different browsers or computers. All seven passwords are **`123456`**.
 
-| Workspace | Name | Email | Dataset link |
+| Workspace | Name | Sign-in ID | Dataset link |
 | --- | --- | --- | --- |
 | `/reception` | Demo Supervisor | `supervisor@swagat.demo` | Demo supervisor |
 | `/nurse` | Nisha Pillai | `nurse@swagat.demo` | `NUR001` |
-| `/patient` | Neel Shah | `patient1@swagat.demo` | `200001` |
-| `/patient` | Ira Patel | `patient2@swagat.demo` | `200002` |
-| `/patient` | Aarav Sen | `patient3@swagat.demo` | `200003` |
-| `/patient` | Tara Kapoor | `patient4@swagat.demo` | `200004` |
-| `/patient` | Rehan Bose | `patient5@swagat.demo` | `200005` |
+| `/patient` | Neel Shah | `200001` | `200001` |
+| `/patient` | Ira Patel | `200002` | `200002` |
+| `/patient` | Aarav Sen | `200003` | `200003` |
+| `/patient` | Tara Kapoor | `200004` | `200004` |
+| `/patient` | Rehan Bose | `200005` | `200005` |
 
 ## Deploy with Neon and any Node host
 
@@ -25,7 +25,7 @@ APP_ORIGIN=https://<your deployed application hostname>
 SWAGAT_DEMO_ACCOUNTS=true
 ```
 
-Run `npm ci --omit=dev && npm run build`, then `npm start`. The supplied `render.neon.yaml` already enables `SWAGAT_DEMO_ACCOUNTS` for this requested demonstration. Other Node hosts need the same variables and commands. Keep `APP_ORIGIN` specific to the hostname used in that service's browser; it is required for secure cookies and mutation checks. For a future separate frontend/API topology, use a same-origin proxy as this stack does.
+Run `npm ci --omit=dev && npm run build`, then `npm start`. The default `render.yaml` already enables `SWAGAT_DEMO_ACCOUNTS` for this requested demonstration. Other Node hosts need the same variables and commands. Keep `APP_ORIGIN` specific to the hostname used in that service's browser; it is required for secure cookies and mutation checks. For a future separate frontend/API topology, use a same-origin proxy as this stack does.
 
 Startup initializes missing hospital/account tables and provisions missing demo accounts before listening. No local database export or manual SQL is necessary for a new Neon demo branch. Existing matching local demo accounts can also be migrated and adopted. The passwords are hashed in the database; the public password shown here is never used as a session or provider credential.
 

@@ -24,7 +24,8 @@ function renderCallLifecycle(item) {
 function renderHandoffs(){
  const choices=new Map(Array.from(document.querySelectorAll('[data-nurse-for]'),select=>[select.dataset.nurseFor,select.value]));
  $('call-metrics').innerHTML=['OPEN','ASSIGNED','ACCEPTED','RESOLVED'].map(state=>`<div class="metric"><span>${state==='OPEN'?'Awaiting assignment':state.toLowerCase()}</span><strong>${handoffs.filter(item=>item.status===state).length}</strong></div>`).join('');
- $('handoff-list').innerHTML=handoffs.map(item=>`<article class="entry"><div class="case-heading"><strong>${escape(item.summary)}</strong><span class="badge ${item.priority==='EMERGENCY'?'urgent':'busy'}">${escape(item.priority)}</span></div><p>Call reference: <code>${escape(item.callId)}</code></p><p>Department: ${escape(item.departmentId??'Unassigned')}</p><p>Case: <strong>${escape(item.status)}</strong> / Nurse: ${escape(nurseName(item.assigneeId))}</p>${item.status==='ACCEPTED'&&!item.browserStartedAt?'<p>Staff accepted the case. Telephone connection unverified.</p>':''}${renderCallLifecycle(item)}${item.status==='OPEN'?`<label>Assign nurse<select data-nurse-for="${escape(item.caseId)}">${(data?.nurses??[]).filter(n=>n.enabled&&(!item.departmentId||n.coverageDepartmentIds.includes(item.departmentId))).map(n=>`<option value="${escape(n.staffId)}">${escape(n.name)}</option>`).join('')}</select></label><button data-assign-case="${escape(item.caseId)}">Assign request</button>`:''}</article>`).join('')||'<div class="empty-state"><h3>No handoff requests received</h3><p>Staff requests appear here when an agent submits a handoff to this backend.</p></div>';
+ const visible=handoffs.filter(item=>!$('call-filter').value||item.status===$('call-filter').value);
+ $('handoff-list').innerHTML=visible.map(item=>`<article class="handoff-card"><div class="handoff-card-head"><div><small>HANDOFF REQUEST</small><h4>${escape(item.summary)}</h4></div><div class="handoff-badges"><span class="handoff-status" data-status="${escape(item.status)}">${escape(item.status==='OPEN'?'Awaiting assignment':item.status.toLowerCase())}</span><span class="badge ${item.priority==='EMERGENCY'?'urgent':'busy'}">${escape(item.priority)}</span></div></div><div class="handoff-facts"><div><span>Department</span><strong>${escape(data?.departments?.find(d=>d.departmentId===item.departmentId)?.name??item.departmentId??'Unassigned')}</strong></div><div><span>Assigned nurse</span><strong>${escape(nurseName(item.assigneeId))}</strong></div><div><span>Call reference</span><code>${escape(item.callId)}</code></div></div>${item.status==='ACCEPTED'&&!item.browserStartedAt?'<p class="handoff-note">Staff accepted the case. Telephone connection unverified.</p>':''}<div class="handoff-lifecycle">${renderCallLifecycle(item)}</div>${item.status==='OPEN'?`<div class="handoff-action"><label>Assign nurse<select data-nurse-for="${escape(item.caseId)}">${(data?.nurses??[]).filter(n=>n.enabled&&(!item.departmentId||n.coverageDepartmentIds.includes(item.departmentId))).map(n=>`<option value="${escape(n.staffId)}">${escape(n.name)}</option>`).join('')}</select></label><button data-assign-case="${escape(item.caseId)}">Assign request</button></div>`:''}</article>`).join('')||'<div class="empty-state"><h3>No matching handoffs</h3><p>Try another status, or wait for a new request to arrive.</p></div>';
  for(const select of document.querySelectorAll('[data-nurse-for]')){
    const previous=choices.get(select.dataset.nurseFor);
    if(previous&&Array.from(select.options).some(option=>option.value===previous))select.value=previous;
@@ -37,7 +38,10 @@ function table(headers,rows){return '<table><thead><tr>'+headers.map(h=>'<th>'+e
 function roster(){if(!data)return;const rows=data.slots.filter(s=>s.date===$('date').value&&(!$('department').value||s.department_slug===$('department').value)&&(!$('doctor').value||s.doctor_id===$('doctor').value));const target=$('roster');
  target.replaceChildren();
  for(const [doctor,slots] of Object.entries(Object.groupBy(rows,row=>row.doctor_name))){
+   const available=slots.filter(slot=>slot.booking_status==='available'&&!slot.application_status).length;
    const group=disclosure(doctor,slots.length+' slots');
+   group.classList.add('roster-card');
+   group.querySelector('summary').innerHTML='<span class="roster-eyebrow">'+escape(slots[0].department_name)+'</span><strong>'+escape(doctor)+'</strong><span class="roster-counts"><span>'+available+' available</span><span>'+(slots.length-available)+' reserved / blocked</span></span><small>'+slots.length+' slots | View schedule</small>';
    group.insertAdjacentHTML('beforeend',table(['Department','Time (IST)','Status'],slots.map(s=>[s.department_name,clock(s.start_iso)+'â€“'+clock(s.end_iso),s.application_status||s.booking_status])));
    target.append(group);
  }
@@ -59,11 +63,43 @@ function reservations(){
  if(!rows.length)target.textContent='No active reservations.';
 }
 function doctors(){if(!data)return;$('doctor').innerHTML='<option value="">All doctors</option>'+data.doctors.filter(d=>!$('department').value||d.departmentId===$('department').value).map(d=>`<option value="${escape(d.doctorId)}">${escape(d.name)}</option>`).join('');roster();}
-async function load(){data=await api('/staff/hospital');$('storage').textContent=data.hospital.name+' / PostgreSQL';$('auth').hidden=true;validationToken='';$('sync').disabled=true;$('metrics').innerHTML=[['Doctors',data.doctors.length],['Doctor slots',data.slots.length],['Sheet allocations',data.slots.filter(s=>s.booking_status==='booked').length],['App reservations',data.slots.filter(s=>s.application_status).length]].map(([name,value])=>`<div class="metric"><span>${name}</span><strong>${value}</strong></div>`).join('');const selected=$('department').value;$('department').innerHTML='<option value="">All departments</option>'+data.departments.map(d=>`<option value="${escape(d.departmentId)}">${escape(d.name)}</option>`).join('');$('department').value=selected;doctors();$('patient-list').innerHTML=table(['Patient ID','Name'],data.patients.map(p=>[p.patientId,p.name]));renderDirectory($('locations'),data.directory,data.departments);reservations();$('events').innerHTML=data.events.map(e=>`<article class="entry"><strong>${escape(e.payload.type)}</strong><small>Event ${escape(e.sequence)} / ${escape(e.payload.occurredAt??'')}</small><p>${escape(e.payload.appointmentId??'')}${e.payload.changedSlots!==undefined?'Changed slots: '+escape(e.payload.changedSlots):''}</p></article>`).join('')||'No events yet.';status('Loaded from the Swagat 1.0 database. All displayed hospital/patient data is fictional.');}
+function renderRecentBookings(){
+ const target=$('events');
+ const patients=new Map(data.patients.map(patient=>[String(patient.patientId),patient.name]));
+ const reservations=new Map(data.reservations.map(booking=>[booking.appointment_id,booking]));
+ const slots=new Map(data.slots.map(slot=>[slot.slot_id,slot]));
+ const seen=new Set();
+ const recent=data.events.filter(event=>{
+  const id=event.payload.appointmentId;
+  if(!id||!event.payload.type?.startsWith('appointment.')||seen.has(id))return false;
+  seen.add(id);return true;
+ }).slice(0,3);
+ target.replaceChildren();
+ if(!recent.length){target.innerHTML='<div class="empty-state"><h3>No recent bookings</h3><p>Appointment updates will appear here.</p></div>';return;}
+ for(const event of recent){
+  const {payload}=event;
+  const reservation=reservations.get(payload.appointmentId);
+  const slot=slots.get(reservation?.slot_id);
+  const card=document.createElement('article');card.className='recent-booking';
+  const header=document.createElement('div');header.className='recent-booking-head';
+  const name=document.createElement('strong');name.textContent=patients.get(String(payload.patientId))||'Patient '+(payload.patientId??'unknown');
+  const badge=document.createElement('span');badge.className='badge '+(payload.type==='appointment.cancelled'?'urgent':'');
+  badge.textContent=payload.type==='appointment.cancelled'?'Not confirmed · Cancelled':payload.type==='appointment.rescheduled'?'Confirmed · Rescheduled':'Confirmed';
+  header.append(name,badge);card.append(header);
+  const details=document.createElement('p');
+  details.textContent=slot?[slot.doctor_name,slot.department_name,new Date(slot.start_iso).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST'].join(' · '):'Appointment details unavailable after cancellation';
+  card.append(details);
+  const reference=document.createElement('small');
+  reference.textContent='Reference '+payload.appointmentId+' · Updated '+new Date(payload.occurredAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
+  card.append(reference);target.append(card);
+ }
+}
+async function load(){data=await api('/staff/hospital');$('storage').textContent=data.hospital.name+' / PostgreSQL';$('auth').hidden=true;validationToken='';$('sync').disabled=true;$('metrics').innerHTML=[['Doctors',data.doctors.length],['Doctor slots',data.slots.length],['Sheet allocations',data.slots.filter(s=>s.booking_status==='booked').length],['App reservations',data.slots.filter(s=>s.application_status).length]].map(([name,value])=>`<div class="metric"><span>${name}</span><strong>${value}</strong></div>`).join('');const selected=$('department').value;$('department').innerHTML='<option value="">All departments</option>'+data.departments.map(d=>`<option value="${escape(d.departmentId)}">${escape(d.name)}</option>`).join('');$('department').value=selected;doctors();$('patient-list').innerHTML=table(['Patient ID','Name'],data.patients.map(p=>[p.patientId,p.name]));renderDirectory($('locations'),data.directory,data.departments);reservations();renderRecentBookings();status('Loaded from the Swagat 1.0 database. All displayed hospital/patient data is fictional.');}
 function safe(work){return async()=>{try{await work();}catch(error){status(error.message);}};}
 $('connect').onclick=safe(async()=>{sessionStorage.setItem('swagat1.supervisor',$('token').value.trim());await load();await refreshHandoffs();$('token').value='';});$('refresh').onclick=safe(async()=>{await load();await refreshHandoffs();});
 $('sign-out').onclick=()=>{sessionStorage.removeItem('swagat1.supervisor');location.reload();};
-document.querySelectorAll('[data-view]').forEach(button=>button.onclick=()=>{document.querySelectorAll('.view').forEach(view=>view.hidden=view.id!==button.dataset.view);document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b===button));$('title').textContent=button.textContent;if(button.dataset.view==='reservations')void safe(load)();});
+document.querySelectorAll('[data-view]').forEach(button=>button.onclick=()=>{document.querySelectorAll('.view').forEach(view=>view.hidden=view.id!==button.dataset.view);document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b===button));$('title').textContent=button.textContent;if(['reservations','nursing'].includes(button.dataset.view))void safe(load)();});
+$('call-filter').onchange=renderHandoffs;
 $('date').onchange=roster;$('department').onchange=doctors;$('doctor').onchange=roster;
 $('download').onclick=()=>{if(!data)return status('Connect first.');const url=URL.createObjectURL(new Blob([data.csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='swagat-care-allocations.csv';a.click();URL.revokeObjectURL(url);};
 $('csv').onchange=safe(async()=>{csv=await $('csv').files[0]?.text()??'';validationToken='';$('sync').disabled=true;$('preview').textContent='File loaded. Validate before syncing.';});

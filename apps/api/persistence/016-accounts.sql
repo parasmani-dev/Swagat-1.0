@@ -42,3 +42,10 @@ CREATE TABLE IF NOT EXISTS swagat_account_audit (
 );
 CREATE INDEX IF NOT EXISTS swagat_auth_limits_expiry ON swagat_auth_limits(window_start);
 ALTER TABLE swagat_accounts ADD COLUMN IF NOT EXISTS is_demo boolean NOT NULL DEFAULT false;
+ALTER TABLE swagat_accounts ALTER COLUMN email DROP NOT NULL;
+ALTER TABLE swagat_accounts ADD COLUMN IF NOT EXISTS password_change_required boolean NOT NULL DEFAULT false;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='swagat_staff_email_required' AND conrelid='swagat_accounts'::regclass) THEN
+  ALTER TABLE swagat_accounts ADD CONSTRAINT swagat_staff_email_required CHECK (role='patient' OR email IS NOT NULL);
+ END IF;
+END $$;
