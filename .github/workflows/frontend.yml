@@ -47,3 +47,4 @@ jobs:
       - run: npm run test:accounts
       - run: npx playwright install --with-deps chromium
       - run: npm run test:accounts:browser
+      - run: npm run test:demo:browser

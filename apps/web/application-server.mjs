@@ -10,13 +10,17 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
  if(!env.APP_ORIGIN)throw Error('Set APP_ORIGIN to the deployed HTTPS application origin.');
  const origin=new URL(env.APP_ORIGIN);if(origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw Error('APP_ORIGIN must be an origin without credentials or a path.');
  const local=env.ALLOW_INSECURE_LOCALHOST==='true'&&origin.protocol==='http:'&&['127.0.0.1','localhost'].includes(origin.hostname);
+ const sixDigitDemo=env.SWAGAT_LOCAL_DEMO_PASSWORDS==='true';
+ const demoAccountsEnabled=env.SWAGAT_DEMO_ACCOUNTS==='true';
+ if(env.SWAGAT_DEMO_ACCOUNTS && !['true','false'].includes(env.SWAGAT_DEMO_ACCOUNTS))throw Error('SWAGAT_DEMO_ACCOUNTS must be true or false.');
+ if(sixDigitDemo&&(!local||env.HOST!=='127.0.0.1'||env.NODE_ENV==='production'))throw Error('Six-digit demo passwords require a non-production localhost app bound to 127.0.0.1.');
  if(origin.protocol!=='https:'&&!local)throw Error('APP_ORIGIN must use HTTPS; local tests require ALLOW_INSECURE_LOCALHOST=true.');
  const port=Number(env.PORT??env.WEB_PORT??4173);if(!Number.isInteger(port)||port<0||port>65535)throw Error('Invalid PORT.');
  if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
  if(env.SUPERVISOR_SETUP_CODE&&env.SUPERVISOR_SETUP_CODE.length<32)throw Error('SUPERVISOR_SETUP_CODE must have at least 32 characters.');
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
- const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??''});
+ const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
  let internal,server;
  const cookieName=local?'swagat_session':'__Host-swagat-session';
  const cookie=(token,expired=false)=>`${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired?0:3600}${local?'':'; Secure'}`;
@@ -26,7 +30,8 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
   const {createPostgresApi}=await import('../api/server.mjs');
   internal=await createPostgresApi({pool,serviceToken:randomBytes(32).toString('base64url'),verificationProvider:{async start(){throw Error('Use account login.');},async verify(){return false;}},authenticateSession:accounts.authenticate,...(clock?{clock}:env.SWAGAT_DEMO_CLOCK?{clock:()=>Date.parse(env.SWAGAT_DEMO_CLOCK)}:{})});
   await accounts.migrate();
-  const supervisorExists=(await pool.query("SELECT 1 FROM swagat_accounts WHERE role='supervisor' LIMIT 1")).rowCount>0;
+  if(demoAccountsEnabled){const {provisionDemoAccounts}=await import('../api/persistence/demo-accounts.mjs');await provisionDemoAccounts(pool);}
+  const supervisorExists=(await pool.query("SELECT 1 FROM swagat_accounts WHERE role='supervisor' AND (NOT is_demo OR $1) LIMIT 1",[demoAccountsEnabled||sixDigitDemo])).rowCount>0;
   if(!supervisorExists && !env.SUPERVISOR_SETUP_CODE)throw Error('Set SUPERVISOR_SETUP_CODE to at least 32 characters to create the first supervisor.');
   if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
   await new Promise((resolve,reject)=>{internal.once('error',reject);internal.listen(0,'127.0.0.1',resolve);});
