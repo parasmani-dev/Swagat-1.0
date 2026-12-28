@@ -28,6 +28,49 @@ PCM = b'\x01\x00' * 80
 
 
 class BookingContextTests(unittest.TestCase):
+    def test_public_directory_followups_keep_scope_and_leave_booking_alone(self):
+        class Directory(FakeApi):
+            async def request(self, path, **kwargs):
+                if path == '/directory/departments':
+                    return [{'departmentId':'cardiology', 'name':'Cardiology'},
+                            {'departmentId':'radiology', 'name':'Radiology'}]
+                if path == '/directory/locations':
+                    return [{'departmentId':'radiology', 'name':'Radiology', 'floor':'First Floor', 'wing':'South Wing'}]
+                if path == '/directory/doctors?departmentId=cardiology':
+                    return [{'doctorId':'D1', 'departmentId':'cardiology', 'name':'Dr. Priya Nair'},
+                            {'doctorId':'D2', 'departmentId':'cardiology', 'name':'Dr. Rohan Kulkarni'}]
+                if path == '/directory/doctors?departmentId=radiology':
+                    return [{'doctorId':'R1', 'departmentId':'radiology', 'name':'Dr. Rajeshwar Bhat'}]
+                return await super().request(path, **kwargs)
+
+        api, model = Directory(), ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter([
+            ('book', {'action':'book'}), ('100001', {}),
+            ('How many doctors are in Cardiology?', {'action':'clarify'}),
+            ('और उनके नाम?', {'action':'clarify'}),
+            ('And Radiology?', {'action':'clarify'}),
+            ('Where is Radiology?', {'action':'clarify'}),
+            ('And which wing?', {'action':'clarify'}),
+            ('Booking kaise karun?', {'action':'clarify'}),
+        ])
+        app = create_app(model, speech, api)
+        with (TestClient(app) as client,
+              client.websocket_connect('/conversation', headers={'origin':'http://127.0.0.1:5003'}) as ws):
+            ws.receive_json()
+            replies = []
+            for _ in range(8):
+                ws.send_bytes(PCM)
+                self.assertEqual(ws.receive_json()['type'], 'transcript')
+                replies.append(receive_turn(ws))
+        self.assertIn('2 doctors', replies[2]['text'])
+        self.assertIn('Dr. Priya Nair, Dr. Rohan Kulkarni', replies[3]['text'])
+        self.assertIn('Dr. Rajeshwar Bhat', replies[4]['text'])
+        self.assertIn('First Floor, South Wing', replies[6]['text'])
+        self.assertIn('private PIN', replies[7]['text'])
+        self.assertEqual(replies[7]['state'], 'doctor')
+        self.assertFalse(any(path == '/appointments' for path, _ in api.calls))
+
     def test_model_can_request_verified_recall_without_receiving_the_record(self):
         from local_voice import BrowserQuestions, LocalDateModel
 
@@ -294,6 +337,244 @@ def receive_turn(ws):
 
 
 class LocalVoiceTests(unittest.TestCase):
+    def test_deployed_socket_rejects_untrusted_origin_and_uses_scoped_audio_session(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        api = FakeApi()
+        model = ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter([('Which doctor should I visit?', {'action': 'info_visit_navigation'})])
+        callback_calls = []
+        call_id = 'fictional-deployed-call'
+
+        class Gateway:
+            origin = 'https://portal.example.test'
+
+            async def claim(self, protocols):
+                if protocols != ['swagat-voice', 'swagat-call.server-issued-fictional-ticket']:
+                    raise ApiError(403, 'CALL_EXPIRED')
+                callback_calls.append('claim')
+                return call_id
+
+            async def request(self, action, data):
+                assert data['callId'] == call_id
+                callback_calls.append(action)
+                if action == 'api':
+                    return await api.request(data['path'])
+                return {'ok': True}
+
+        gateway = Gateway()
+        protocols = ['swagat-voice', 'swagat-call.server-issued-fictional-ticket']
+        with TestClient(create_app(model, speech, api, deployment=gateway)) as client:
+            for origin, offered in [('https://other.example.test', protocols), (gateway.origin, [])]:
+                with self.assertRaises(WebSocketDisconnect):
+                    with client.websocket_connect('/conversation?stream=1', headers={'origin': origin}, subprotocols=offered):
+                        self.fail('Untrusted socket was accepted')
+            with client.websocket_connect('/conversation?stream=1', headers={'origin': gateway.origin},
+                                          subprotocols=protocols) as ws:
+                self.assertEqual(ws.accepted_subprotocol, 'swagat-voice')
+                self.assertEqual(ws.receive_json()['type'], 'reply_start')
+                self.assertEqual(base64.b64decode(ws.receive_json()['audio']), PCM)
+                self.assertEqual(ws.receive_json()['type'], 'reply_end')
+                ws.send_json({'type': 'speech_start'})
+                ws.send_bytes(PCM)
+                ws.send_json({'type': 'speech_end'})
+                reply = ws.receive_json()
+                self.assertIn('General Medicine', reply['text'])
+                self.assertEqual(base64.b64decode(ws.receive_json()['audio']), PCM)
+                self.assertEqual(ws.receive_json()['type'], 'reply_end')
+                ws.send_json({'type': 'end_call'})
+                self.assertEqual(ws.receive()['type'], 'websocket.close')
+        self.assertEqual(callback_calls.count('claim'), 1)
+        self.assertIn('release', callback_calls)
+
+    def test_declining_staff_assistance_starts_appointment_booking(self):
+        class QueueApi(FakeApi):
+            async def request(self, path, **kwargs):
+                if path == '/escalations':
+                    self.calls.append((path, kwargs))
+                    return {'status': 'OPEN'}
+                return await super().request(path, **kwargs)
+
+        api, model = QueueApi(), ScriptedModel()
+        speech = ScriptedSpeech(model)
+        transcript = "I don't need staff assistance. I need to book an appointment."
+        speech.turns = iter([(transcript, {'action': 'urgent', 'language': 'en'})])
+        with TestClient(create_app(model, speech, api)) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                ws.send_bytes(PCM)
+                self.assertEqual(ws.receive_json()['text'], transcript)
+                response = receive_turn(ws)
+        self.assertEqual(response['state'], 'id')
+        self.assertEqual(response['action'], 'book')
+        self.assertEqual(response['text'], 'Please say your numeric patient ID.')
+        self.assertFalse(any(path == '/escalations' for path, _ in api.calls))
+
+    def test_browser_call_can_continue_after_urgent_handoff(self):
+        class QueueApi(FakeApi):
+            async def request(self, path, **kwargs):
+                if path == '/escalations':
+                    self.calls.append((path, kwargs))
+                    return {'status': 'OPEN'}
+                return await super().request(path, **kwargs)
+
+        api, model = QueueApi(), ScriptedModel()
+        speech = ScriptedSpeech(model)
+        transcript = "No, I don't need a staff assistance. I have to book an appointment."
+        speech.turns = iter([
+            ('I have chest pain. Which doctor should I visit?', {'action': 'info_visit_navigation'}),
+            ('I don’t need staff assistance. Which doctor should I visit for chest pain?', {'action': 'urgent'}),
+            ('Which should I visit?', {'action': 'urgent'}),
+            ("I don't need this staff assistance.", {'action': 'urgent'}),
+            ('I I have chest pain, which doctor should I visit?', {'action': 'info_visit_navigation'}),
+            (transcript, {'action': 'urgent'}),
+        ])
+        with TestClient(create_app(model, speech, api)) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                first_reply = receive_turn(ws)
+                self.assertEqual(first_reply['action'], 'urgent')
+                self.assertIn('I’ve asked our staff to help right away.', first_reply['text'])
+                self.assertIn('an emergency physician at the nearest Emergency Department', first_reply['text'])
+                for expected in ('an emergency physician at the nearest Emergency Department', 'emergency physician'):
+                    ws.send_bytes(PCM)
+                    ws.receive_json()
+                    navigation = receive_turn(ws)
+                    self.assertEqual(navigation['action'], 'info_visit_navigation')
+                    self.assertIn(expected, navigation['text'])
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                declined = receive_turn(ws)
+                self.assertEqual((declined['state'], declined['action']), ('intent', 'clarify_help'))
+                self.assertIn('help you book', declined['text'])
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                repeated = receive_turn(ws)
+                self.assertEqual((repeated['state'], repeated['action']), ('handoff', 'urgent'))
+                self.assertIn('already in the staff queue', repeated['text'])
+                self.assertIn('Emergency Department', repeated['text'])
+                ws.send_bytes(PCM)
+                self.assertEqual(ws.receive_json()['text'], transcript)
+                response = receive_turn(ws)
+        self.assertEqual((response['state'], response['action']), ('id', 'book'))
+        self.assertEqual(response['text'], 'Please say your numeric patient ID.')
+        self.assertEqual([args['body']['priority'] for path, args in api.calls
+                          if path == '/escalations'], ['EMERGENCY'])
+
+    def test_declining_assistance_allows_practical_help_and_keeps_medical_boundary(self):
+        api, model = FakeApi(), ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter([
+            ('What medicine should I take?', {'action': 'medical'}),
+            ('No need for assistance. Suggest how I can find a convenient appointment.',
+             {'action': 'info_visit_options'}),
+            ('I do not need staff help, how do I book an appointment?', {'action': 'urgent'}),
+        ])
+        replies = []
+        with TestClient(create_app(model, speech, api)) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                for _ in range(3):
+                    ws.send_bytes(PCM)
+                    ws.receive_json()
+                    replies.append(receive_turn(ws))
+        self.assertEqual([reply['action'] for reply in replies],
+                         ['medical', 'info_visit_options', 'info_booking_process'])
+        self.assertIn('A clinician can answer medical and medication questions.', replies[0]['text'])
+        self.assertIn('preferred day or time', replies[1]['text'])
+        self.assertIn('private PIN', replies[2]['text'])
+        self.assertFalse(any(path == '/escalations' for path, _ in api.calls))
+
+    def test_standalone_scan_asks_type_and_date_and_only_lists_scan_slots(self):
+        model = ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter((text, {}) for text in ('I want a scan', 'X-ray', 'Same day as of my appointment to Dr. Sneha.', '100001', '9:00 AM', 'Yes', 'Yes', 'Add a review', 'Yes', 'Yes'))
+
+        writes = []
+
+        class ScanApi(FakeApi):
+            scan = {'slotId': 'scan', 'status': 'CONFIRMED'}
+            review = {'slotId': 'review', 'status': 'CONFIRMED', 'startsAt': '2026-12-29T15:00:00+05:30'}
+
+            async def request(self, path, **kwargs):
+                if path == '/directory/doctors':
+                    return [{'doctorId': 'sneha', 'name': 'Dr. Sneha Iyer', 'departmentId': 'orthopedics'}]
+                if path == '/appointments':
+                    assert kwargs['token'] and kwargs['voice_call']
+                    return [{'status': 'CONFIRMED', 'slot': {'doctorId': doctor, 'startsAt': when}}
+                            for doctor, when in [('sneha', '2026-12-29T09:00:00+05:30'), ('other', '2026-12-30T10:00:00+05:30')]]
+                if path == '/diagnostic-orders':
+                    return [{'orderId': 'test-order', 'report': {'status': 'ORDERED'},
+                             'scan': self.scan if writes else None}]
+                if path == '/diagnostic-orders/test-order/visit-options':
+                    return [{'scan': self.scan, 'review': self.review, 'expectedReadyAt': '2026-12-29T11:30:00+05:30'}]
+                if path == '/diagnostic-orders/test-order/slots':
+                    assert kwargs['token'] and kwargs['voice_call']
+                    return [{'slotId': kind, 'serviceId': kind, 'startsAt': f'2026-12-29T{hour}:00:00+05:30'}
+                            for kind, hour in [('scan', '09'), ('review', '15')]]
+                if path == '/diagnostic-orders/test-order/book':
+                    writes.append(kwargs['body'])
+                    return {'scan': self.scan, 'review': self.review if kwargs['body'].get('reviewSlotId') else None}
+                return await super().request(path, **kwargs)
+
+        with TestClient(create_app(model, speech, ScanApi(), clock=lambda: datetime.fromisoformat('2026-12-28T09:00:00+05:30'))) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                replies = []
+                for _ in range(6):
+                    ws.send_bytes(PCM)
+                    ws.receive_json()
+                    replies.append(receive_turn(ws))
+                self.assertFalse(writes)
+                self.assertEqual(replies[-1]['state'], 'confirm')
+                ws.send_json({'type': 'played', 'generation': replies[-1]['generation']})
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                self.assertIn('Your X-ray is booked', receive_turn(ws)['text'])
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                self.assertIn('Do you confirm the review?', receive_turn(ws)['text'])
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                repeated = receive_turn(ws)
+                self.assertEqual(len(writes), 1)
+                ws.send_json({'type': 'played', 'generation': repeated['generation']})
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                self.assertIn('Your review is booked', receive_turn(ws)['text'])
+        self.assertEqual(writes, [{'scanSlotId': 'scan', 'confirmedByPatient': True},
+                                  {'scanSlotId': 'scan', 'confirmedByPatient': True, 'reviewSlotId': 'review',
+                                   'expectedReadyAt': '2026-12-29T11:30:00+05:30'}])
+        self.assertIn('type of scan', replies[0]['text'])
+        self.assertIn('Which date', replies[1]['text'])
+        self.assertEqual(replies[2]['state'], 'id')
+        self.assertIn('9:00 AM', replies[3]['text'])
+        self.assertNotIn('3:00 PM', replies[3]['text'])
+        self.assertNotIn('review', replies[3]['text'])
+
+
+    def test_xray_directions_use_radiology_directory(self):
+        model = ScriptedModel()
+        speech = ScriptedSpeech(model)
+        speech.turns = iter([('Where should I visit for X-ray?', {})])
+
+        class Directory(FakeApi):
+            async def request(self, path, **kwargs):
+                if path == '/directory/locations':
+                    return [{'departmentId': 'radiology', 'name': 'Radiology & Imaging Center',
+                             'floor': 'First Floor', 'wing': 'South Wing'}]
+                return await super().request(path, **kwargs)
+
+        with TestClient(create_app(model, speech, Directory())) as client:
+            with client.websocket_connect('/conversation', headers={'origin': 'http://127.0.0.1:5003'}) as ws:
+                ws.receive_json()
+                ws.send_bytes(PCM)
+                ws.receive_json()
+                self.assertEqual(receive_turn(ws)['text'], 'Radiology & Imaging Center: First Floor, South Wing.')
+
     def test_emergency_directory_is_readonly_and_uses_previous_days_night_shift(self):
         model = ScriptedModel()
         speech = ScriptedSpeech(model)
@@ -573,8 +854,150 @@ class LocalVoiceTests(unittest.TestCase):
                 self.assertTrue(all('100001' not in text for text, _, _ in model.calls))
                 self.assertTrue(all('875314' not in text for text, _, _ in model.calls))
 
+    def test_streaming_turns_require_acknowledgement_of_the_current_readback(self):
+        api = FakeApi()
+        api.service_token = 'mock'
+        model = ScriptedModel()
+        speech = ScriptedSpeech(model)
+
+        class Stream:
+            streaming_stt = streaming_tts = True
+
+            async def recognize(self, queue, _terms):
+                chunks = []
+                while chunk := await queue.get():
+                    chunks.append(chunk)
+                return await speech.recognize(b''.join(chunks), 16000)
+
+            async def synthesize(self, _text, _language):
+                yield PCM
+                yield PCM
+
+        app = create_app(model, speech, api, browser_speech=Stream())
+        with TestClient(app) as client:
+            with client.websocket_connect('/conversation?stream=1', headers={'origin':'http://127.0.0.1:5003'}) as ws:
+                def reply():
+                    start = ws.receive_json()
+                    if start['type'] == 'pin_required':
+                        ws.send_json({'type':'private_pin', 'pin':'875314'})
+                        start = ws.receive_json()
+                    self.assertEqual(start['type'], 'reply_start')
+                    for _ in range(2):
+                        self.assertEqual(ws.receive_json()['type'], 'reply_audio')
+                    self.assertEqual(ws.receive_json(), {'type':'reply_end', 'replyId':start['replyId']})
+                    return start
+
+                def turn():
+                    ws.send_json({'type':'speech_start'})
+                    ws.send_bytes(PCM)
+                    ws.send_json({'type':'speech_end'})
+                    self.assertEqual(ws.receive_json()['type'], 'transcript')
+                    return reply()
+
+                reply()
+                for _ in range(5):
+                    proposal = turn()
+                self.assertEqual(proposal['state'], 'confirm')
+                ws.send_json({'type':'interrupt'})
+                ws.send_json({'type':'played', 'replyId':proposal['replyId']})
+                repeated = turn()
+                self.assertEqual(repeated['state'], 'confirm')
+                self.assertFalse([path for path, _ in api.calls if path == '/appointments'])
+                ws.send_json({'type':'played', 'replyId':repeated['replyId']})
+                self.assertEqual(turn()['state'], 'done')
+                self.assertEqual(len([path for path, _ in api.calls if path == '/appointments']), 1)
+
 
 class QuestionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_spoken_followups_reuse_and_update_the_current_concern(self):
+        self.api.request = AsyncMock(return_value=[{'departmentId': 'orthopedics', 'name': 'Orthopedics'}])
+        await self.ask('I rolled my ankle.', 'medical')
+        reply = await self.ask("I don't need staff assistance. Who's the doctor for that?", 'urgent')
+        self.assertIn('Orthopedics', reply)
+        reply = await self.ask("I can't put any weight on it.", 'book')
+        self.assertIn('urgent care service promptly', reply)
+        reply = await self.ask("No staff assistance. I have chest pain. Which doctor should I see?", 'staff')
+        self.assertIn('emergency physician', reply)
+        reply = await self.ask('It has stopped now.', 'urgent')
+        self.assertIn('primary care clinician', reply)
+        self.staff.assert_not_awaited()
+
+    async def test_plain_spoken_doctor_questions_use_the_new_complaint(self):
+        self.api.request = AsyncMock(return_value=[{'departmentId': 'general', 'name': 'General Medicine'}])
+        self.call.state = 'handoff'
+        self.call.case_requested = True
+        reply = await self.ask('I have food poisoning. Who is the doctor for that?', 'urgent')
+        self.assertEqual(reply, 'See a doctor in General Medicine.')
+        self.assertEqual(self.call.state, 'intent')
+        reply = await self.ask('I got a fracture on my elbow. Who is the doctor for that?', 'clarify')
+        self.assertTrue(reply.startswith('An orthopedic doctor'))
+        self.staff.assert_not_awaited()
+
+    async def test_urgency_separates_routine_prompt_and_emergency_navigation(self):
+        self.api.request = AsyncMock(return_value=[{'departmentId': 'orthopedics', 'name': 'Orthopedics'}])
+        self.assertIn('Orthopedics', await self.ask('I sprained my ankle. Which doctor should I see?', 'urgent'))
+        reply = await self.ask('I sprained my ankle and cannot put weight on it. Which doctor should I see?', 'urgent')
+        self.assertIn('urgent care service promptly', reply)
+        reply = await self.ask('My chest pain went away. Which doctor should I see?', 'urgent')
+        self.assertIn('primary care clinician', reply)
+        reply = await self.ask('No need for staff assistance. I have severe pain in my stomach. Where should I go?', 'clarify')
+        self.assertIn('emergency services immediately', reply)
+        self.staff.assert_not_awaited()
+
+    async def test_visit_navigation_clarifies_conflicting_or_unclear_symptoms(self):
+        self.api.request = AsyncMock(return_value=[
+            {'departmentId': 'dermatology', 'name': 'Dermatology'},
+            {'departmentId': 'orthopedics', 'name': 'Orthopedics'},
+        ])
+        reply = await self.ask('I have a rash and knee pain. Which doctor should I visit?', 'urgent')
+        self.assertIn('Which symptom', reply)
+        reply = await self.ask("I don't need staff assistance. Just the knee pain.", 'urgent')
+        self.assertIn('Orthopedics', reply)
+        reply = await self.ask('I have discomfort. Which doctor should I see?', 'urgent')
+        self.assertIn('main symptom', reply)
+        reply = await self.ask('My child has no fever, but I have a rash. Which doctor should I see?', 'urgent')
+        self.assertIn('Dermatology', reply)
+        reply = await self.ask('I do not have shortness of breath, but I have knee pain. Which doctor should I visit?', 'urgent')
+        self.assertIn('Orthopedics', reply)
+        self.staff.assert_not_awaited()
+
+    async def test_new_complaint_replaces_specialty_and_answers_after_handoff(self):
+        self.api.request = AsyncMock(return_value=[
+            {'departmentId': 'orthopedics', 'name': 'Orthopedics'},
+            {'departmentId': 'general', 'name': 'General Medicine'},
+        ])
+        self.assertIn('Dentistry', await self.ask('Which doctor should I see for toothache?', 'urgent'))
+        self.assertIn('Orthopedics', await self.ask('I have a sprain on my leg. Which doctor should I see?', 'urgent'))
+        self.call.state = 'handoff'
+        self.call.case_requested = True
+        self.assertIn('General Medicine', await self.ask('I have pain in my stomach. What should I do?', 'urgent'))
+        self.assertIn('cancelled', await self.ask('Cancel my staff request.', 'clarify'))
+        self.api.request.assert_awaited_with('/escalations/browser-call-cancel',
+                                           body={'callId': self.call.call_id}, token=self.api.service_token)
+        self.assertEqual(self.call.state, 'intent')
+        self.assertFalse(self.call.case_requested)
+        self.assertIn('If it has stopped', await self.ask('I have minimal chest pain, which doctor should I visit?', 'urgent'))
+        self.staff.assert_not_awaited()
+
+    async def test_visit_guidance_keeps_context_across_staff_refusal(self):
+        departments = [{'departmentId': name.lower(), 'name': name}
+                       for name in ('Dermatology', 'Orthopedics', 'Pediatrics')]
+        self.api.request = AsyncMock(return_value=departments)
+        await self.ask('I have a skin rash.', 'medical')
+        await self.ask("I don't need staff assistance.", 'urgent')
+        reply = await self.ask('Which doctor should I visit?', 'urgent')
+        self.assertIn('start with Dermatology', reply)
+        self.assertEqual(self.call.questions.pending_availability, {'departmentId': 'dermatology'})
+        for question, expected in [
+                ('No need for assistance. I have knee pain. Which doctor should I visit?', 'Orthopedics'),
+                ('Which doctor should I see for my child with a fever?', 'Pediatrics'),
+                ('I don’t need staff assistance. Which doctor should I visit for toothache?', 'Dentistry'),
+                ('Which specialist should I see for a rash and difficulty breathing?', 'emergency physician')]:
+            with self.subTest(question=question):
+                self.assertIn(expected, await self.ask(question, 'urgent'))
+        self.assertIsNone(self.call.questions.pending_availability)
+        self.staff.assert_not_awaited()
+
     async def test_incomplete_question_and_missing_date(self):
         self.assertIn('what would you like to ask', await self.ask('Could you…', 'staff'))
         self.staff.assert_not_awaited()

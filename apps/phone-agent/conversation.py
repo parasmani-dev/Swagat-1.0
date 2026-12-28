@@ -9,6 +9,7 @@ from urllib.parse import quote, urlencode
 from uuid import uuid4
 from datetime import datetime, timedelta
 from hospital_vocabulary import department_for, is_booking_request
+from visit_navigation import asks_which_doctor_to_visit, describes_concern, refers_to_previous_concern, visit_category
 
 
 class ApiError(Exception):
@@ -208,6 +209,43 @@ AFFIRMATIVE = {'yes', 'yes please', 'confirm', 'yes confirm', 'haan', 'han', 'ji
 def normalized(text):
     return ' '.join(''.join(char if unicodedata.category(char)[0] in {'L', 'M', 'N'} else ' ' for char in text.casefold()).split())
 
+def reports_urgent_symptoms(text):
+    category = visit_category(text)
+    if category == 'emergency':
+        return describes_concern(text)
+    return category == 'chest_review' and bool(re.search(
+        r'\b(?:i (?:have|am having|m having|am experiencing|m experiencing|feel) '
+        r'(?:a |some |sudden |severe )*chest pain|my chest hurts)\b',
+        normalized(text),
+    ))
+
+
+def is_staff_cancellation(text):
+    return bool(re.fullmatch(
+        r'(?:please )?(?:cancel|withdraw) (?:my |the |this )?(?:staff (?:assistance )?request|handoff)(?: please)?',
+        normalized(text),
+    ))
+
+
+def staff_decline_followup(text, *, after_handoff=False):
+    """Return the command after an explicit staff refusal, or None for other turns."""
+    refusal = re.match(
+        r"^\s*(?:no(?:\s*[,.:;!]\s*|\s+))?"
+        r"(?:(?:(?:i|we)\s+)?(?:don['’]?t|do not)\s+(?:need|want)\s+|"
+        r"no\s+need\s+(?:(?:for|of)\s+)?|no\s+(?=(?:staff|assistance)\b))"
+        r"(?:(?:a|any|the|this|that|your)\s+)?(?:urgent\s+)?"
+        r"(?:staff(?:\s+(?:assistance|help))?|(?:assistance|help)(?:\s+from\s+staff)?)"
+        r"(?=\s*[,.:;!?—–]|\s+(?:but|instead|just|please|i|we|can|could|book|show|tell|which|who|where|when|what|how|thanks)\b|\s*$)",
+        text, re.I,
+    )
+    if refusal is None and after_handoff:
+        refusal = re.match(r'^\s*no(?:\s*,?\s*(?:thanks|thank you))?(?=\s*[,.:;!?—–]|\s*$)', text, re.I)
+    if refusal is None:
+        return None
+    followup = text[refusal.end():].strip(' ,.:;!?—–')
+    followup = re.sub(r'^(?:(?:thanks|thank you|but|instead)\b[\s,.:;]*)+', '', followup, flags=re.I)
+    return followup
+
 
 MESSAGES = {
     'en': {'greet': 'Hello, welcome to Swagat. How can I help?', 'id': 'Please say your numeric patient ID.', 'verified': 'Thank you. Which doctor or department would you like?', 'staff': 'I will request help from a staff member.', 'urgent': 'I will request urgent staff assistance now.', 'repeat': 'Could you please clarify?', 'unavailable': 'That slot is no longer available. Please choose another.', 'booked': 'Your appointment is confirmed.', 'unknown': 'I could not confirm the result. Please contact staff for assistance.', 'none': 'No matching slots are available. Would you like another doctor or date?', 'declined': 'Understood. Which slot would you prefer?', 'failed': 'The service is temporarily unavailable. Would you like staff help?'},
@@ -243,6 +281,9 @@ class Conversation:
         self.generation = 0
         self.closed = False
         self.case_requested = False
+        self.handoff_priority = None
+        self.handoff_queued = False
+        self.visit_context = None
         self.lock = asyncio.Lock()
         self.last_action = None
 
@@ -263,17 +304,31 @@ class Conversation:
         self.interrupt()
 
     async def escalate(self, urgent=False):
-        if not self.case_requested and not self.closed:
-            result = await self.handoff('EMERGENCY' if urgent else 'ROUTINE')
+        priority = 'EMERGENCY' if urgent else 'ROUTINE'
+        if self.closed:
+            return None
+        if not self.case_requested or (urgent and self.handoff_priority != priority):
+            result = await self.handoff(priority)
             self.case_requested = True
+            self.handoff_priority = priority
+            self.handoff_queued = isinstance(result, dict) and result.get('status') == 'OPEN'
             self.state = 'handoff'
             self.selected = None
-            if isinstance(result, dict) and result.get('status') == 'OPEN':
+            if self.handoff_queued:
                 if self.queued_handoff_reply:
                     return self.queued_handoff_reply(self.language, urgent)
                 return {'en': 'Your request is in the staff queue.', 'hi': 'आपका अनुरोध स्टाफ की कतार में दर्ज है।',
                         'hinglish': 'Aapki request staff ki queue mein darj ho gayi hai.'}[self.language]
-        return self.say('urgent' if urgent else 'staff')
+            return self.say('urgent' if urgent else 'staff')
+        self.state = 'handoff'
+        self.selected = None
+        if self.handoff_queued:
+            return {'en': 'Your request is already in the staff queue.',
+                    'hi': 'आपका अनुरोध पहले से स्टाफ की कतार में है।',
+                    'hinglish': 'Aapki request pehle se staff ki queue mein hai.'}[self.language]
+        return {'en': 'A staff request was already made.',
+                'hi': 'स्टाफ से मदद का अनुरोध पहले ही किया जा चुका है।',
+                'hinglish': 'Staff se help ki request pehle hi ki gayi thi.'}[self.language]
 
     async def handle(self, text):
         async with self.lock:
@@ -319,7 +374,68 @@ class Conversation:
     async def _handle(self, text):
         if self.state == 'pin':
             return 'Enter your private PIN using the keypad.'
+        if self.questions and is_staff_cancellation(text):
+            self.last_action = 'cancel_staff_request'
+            if not self.case_requested:
+                return 'There’s no staff request from this call to cancel.'
+            try:
+                await self.api.request('/escalations/browser-call-cancel',
+                                       body={'callId': self.call_id}, token=self.api.service_token)
+            except ApiError as error:
+                if error.status == 409:
+                    return 'There’s no open staff request to cancel. Staff may already be handling it.'
+                raise
+            self.case_requested = self.handoff_queued = False
+            self.handoff_priority = None
+            if self.state == 'handoff':
+                self.state = 'intent'
+            self.questions.offer = False
+            return 'I cancelled the staff request waiting in the queue. What else can I help you with?'
+        followup = staff_decline_followup(text, after_handoff=self.state == 'handoff')
+        if followup is not None:
+            if self.state == 'handoff':
+                self.state = 'intent'
+            if self.questions:
+                self.questions.offer = False
+            if not followup:
+                if self.state == 'id':
+                    return self.say('id')
+                self.last_action = 'clarify_help'
+                return {'en': 'Understood. I can check doctor availability, give hospital directions, or help you book. What would you like to do?',
+                        'hi': 'ठीक है। आपको किस काम में मदद चाहिए?',
+                        'hinglish': 'Theek hai. Aapko kis kaam mein help chahiye?'}[self.language]
+            text = followup
         phrase = normalized(text)
+        category = visit_category(text, previous=self.visit_context)
+        navigation = asks_which_doctor_to_visit(text, allow_implicit=bool(self.visit_context or self.case_requested))
+        if self.questions and self.questions.awaiting_visit_concern and category:
+            navigation = True
+        if self.questions:
+            self.questions.awaiting_visit_concern = False
+        if category or not refers_to_previous_concern(text):
+            self.visit_context = category
+        if reports_urgent_symptoms(text) and followup is None:
+            self.last_action = 'urgent'
+            guidance = await self.questions.answer(self, text, {'action': 'info_visit_navigation'}) if self.questions else None
+            try:
+                reply = await self.escalate(True)
+            except (ApiError, OSError, TimeoutError):
+                if guidance:
+                    return guidance
+                raise
+            if guidance and reply:
+                return f'{guidance} {reply}'
+            return reply
+        if self.questions and (navigation or category in {'emergency', 'prompt_care', 'fracture'}) and not re.search(r'\b(?:call an ambulance|urgent help|send help)\b', phrase):
+            if re.search(r'[\u0900-\u097f]', text):
+                self.language = 'hi'
+            elif re.search(r'\b(?:kis|kaun|konsa|konse)\b', phrase):
+                self.language = 'hinglish'
+            self.last_action = 'info_visit_navigation'
+            if self.state == 'handoff' and category not in {'emergency', 'chest_review'}:
+                self.state = 'intent'
+            decision = self.questions.resolve(text, {'action': self.last_action})
+            return await self.questions.answer(self, text, decision)
         general_help = {'help', 'i need help', 'i want help', 'can you help me', 'help me', 'मुझे मदद चाहिए', 'मदद चाहिए', 'मुझे सहायता चाहिए', 'मदद करो', 'mujhe madad chahiye', 'madad chahiye', 'mujhe help chahiye', 'help chahiye'}
         if phrase in general_help:
             self.last_action = 'clarify_help'
@@ -357,9 +473,16 @@ class Conversation:
         actions += {'intent': ['book'], 'doctor': ['department', 'doctor'], 'doctor_choice': ['department', 'doctor'], 'date': ['date', 'department', 'doctor'], 'slots': ['date', 'slot', 'list_slots', 'doctor', 'department'], 'confirm': ['confirm', 'decline', 'slot', 'list_slots', 'doctor', 'date', 'department'], 'done': ['book'], 'id': [], 'handoff': []}.get(self.state, [])
         if self.questions:
             actions += self.questions.actions
-            if self.state == 'handoff':
-                actions.append('book')
-        if self.state == 'confirm' and explicit_confirmation:
+        if self.state == 'handoff':
+            actions.append('book')
+        if followup is not None and 'book' in actions and re.fullmatch(
+            r'(?:(?:please|just) )?(?:(?:can|could) you |'
+            r'(?:(?:i|we) )?(?:(?:need|want|would like|have) (?:to )?)?)'
+            r'(?:(?:book|schedule|make) )?(?:a |an |my )?appointment(?: please)?',
+            phrase,
+        ):
+            decision = {'action': 'book'}
+        elif self.state == 'confirm' and explicit_confirmation:
             decision = {'action': 'confirm'}
         else:
             decision = await self.model.choose(safe, self.state, self.language, actions, self.doctors, self.offered_slots if self.state in {'slots', 'confirm'} else self.slots, departments=self.departments)
@@ -547,8 +670,11 @@ class Conversation:
             return {'en': 'Would you like to book an appointment or speak to staff?', 'hi': 'क्या आप अपॉइंटमेंट बुक करना चाहते हैं या स्टाफ से बात करना चाहते हैं?', 'hinglish': 'Aap appointment book karna chahte hain ya staff se baat karna chahte hain?'}[self.language]
         return self.say('repeat')
 
-    def slot_options(self, date=None):
-        self.offered_slots = sorted((s for s in self.slots if s['startsAt'].startswith(date or '')), key=lambda s: s['startsAt'])[:3]
+    def slot_options(self, date=None, *, before=None):
+        matching = (slot for slot in self.slots
+                    if slot['startsAt'].startswith(date or '') and
+                    (not before or slot['startsAt'][11:16] < before))
+        self.offered_slots = sorted(matching, key=lambda slot: slot['startsAt'])[:3]
         if not self.offered_slots:
             return self.say('none')
         if self.diagnostic_order:
@@ -578,7 +704,7 @@ class Conversation:
         review, ready = self.diagnostic_pairs[scan['slotId']]
         return f"Scan with {self.describe(scan)}. Estimated report time {ready:%d %B, %I:%M %p} IST. Review with {self.describe(review)}"
 
-    async def offer_diagnostic(self, doctor_id=None):
+    async def offer_diagnostic(self, doctor_id=None, *, day=None, before=None):
         self.interrupt()
         self.state, self.selected, self.offered_slots = 'doctor', None, []
         self.diagnostic_order, self.diagnostic_pairs = None, {}
@@ -614,10 +740,13 @@ class Conversation:
                 scans.append(scan)
         self.diagnostic_order, self.diagnostic_pairs = order_path, pairs
         self.department_id = 'radiology'
-        self.doctor_id, self.selected, self.selected_date = None, None, None
+        self.doctor_id, self.selected, self.selected_date = None, None, day
         self.readback_complete = False
         self.state, self.slots = 'slots', scans
-        return self.slot_options()
+        options = self.slot_options(day, before=before)
+        if not self.offered_slots and (day or before):
+            return 'I found no scan and review options that match that time. Would you like another time?'
+        return options
 
     async def book(self):
         slot = self.selected
