@@ -5,7 +5,14 @@ from hospital_vocabulary import clean
 
 
 CHEST_SYMPTOMS = re.compile(
-    r'\b(?:chest (?:pain|pressure|tightness)|pain in (?:my |the )?chest|chest hurts|seene mein dard)\b|सीने में दर्द'
+    r'\b(?:chest (?:pain|pressure|tightness)|heart pain|pain in (?:my |the )?(?:chest|heart)|'
+    r'(?:chest|heart) hurts|(?:seene|dil) (?:mein|me) dard)\b|(?:सीने|छाती|दिल) में दर्द'
+)
+CURRENT_CHEST_REPORT = re.compile(
+    r'\b(?:i (?:have|am having|m having|am experiencing|m experiencing|feel) '
+    r'(?:a |some |sudden |severe )*(?:chest (?:pain|pressure|tightness)|heart pain|'
+    r'pain in (?:my |the )?(?:chest|heart))|my (?:chest|heart) hurts|'
+    r'(?:seene|dil) (?:mein|me) dard(?: hai)?)\b|(?:सीने|छाती|दिल) में दर्द'
 )
 EMERGENCY_SIGNS = re.compile(
     r'\b(?:can t breathe|cannot breathe|difficulty breathing|shortness of breath|trouble breathing|'
@@ -93,6 +100,18 @@ def visit_category(text, previous=None):
     if len(matches) > 1:
         return 'mixed'
     return matches[0] if matches else None
+
+
+def reports_current_chest_symptoms(text):
+    category = visit_category(text)
+    if category not in {'chest_review', 'emergency'}:
+        return False
+    if CHEST_SYMPTOMS.fullmatch(clean(text)):
+        return True
+    return any(
+        CURRENT_CHEST_REPORT.search(NEGATION.split(clean(clause), maxsplit=1)[0])
+        for clause in CLAUSE.split(text)
+    )
 
 
 def describes_concern(text):

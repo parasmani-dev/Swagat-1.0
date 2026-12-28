@@ -9,7 +9,10 @@ from urllib.parse import quote, urlencode
 from uuid import uuid4
 from datetime import datetime, timedelta
 from hospital_vocabulary import department_for, is_booking_request
-from visit_navigation import asks_which_doctor_to_visit, describes_concern, refers_to_previous_concern, visit_category
+from visit_navigation import (
+    asks_which_doctor_to_visit, describes_concern, refers_to_previous_concern,
+    reports_current_chest_symptoms, visit_category,
+)
 
 
 class ApiError(Exception):
@@ -210,14 +213,10 @@ def normalized(text):
     return ' '.join(''.join(char if unicodedata.category(char)[0] in {'L', 'M', 'N'} else ' ' for char in text.casefold()).split())
 
 def reports_urgent_symptoms(text):
+    if reports_current_chest_symptoms(text):
+        return True
     category = visit_category(text)
-    if category == 'emergency':
-        return describes_concern(text)
-    return category == 'chest_review' and bool(re.search(
-        r'\b(?:i (?:have|am having|m having|am experiencing|m experiencing|feel) '
-        r'(?:a |some |sudden |severe )*chest pain|my chest hurts)\b',
-        normalized(text),
-    ))
+    return category == 'emergency' and describes_concern(text)
 
 
 def is_staff_cancellation(text):
@@ -416,6 +415,8 @@ class Conversation:
             self.visit_context = category
         if reports_urgent_symptoms(text) and followup is None:
             self.last_action = 'urgent'
+            if re.search(r'[\u0900-\u097f]', text):
+                self.language = 'hi'
             guidance = await self.questions.answer(self, text, {'action': 'info_visit_navigation'}) if self.questions else None
             try:
                 reply = await self.escalate(True)

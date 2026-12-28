@@ -57,7 +57,11 @@ Existing doctor availability supports CSV download, validation and sync. A futur
 
 ## Calling
 
-Phone `080 4027 0332` is display-only. There are no active `tel:` actions. Browser calling has a dedicated preview with disabled Start/End controls. No microphone, voice WebSocket, phone provider or message worker starts, even if provider credentials are present.
+The account portal links to `/phone-call`, where callers can dial the configured `SWAGAT_RECEPTION_PHONE` (default `080 4027 0332`). Set `SWAGAT_PHONE_CALLS_ENABLED=false` to disable the dial action on a deployment. For browser voice setup, see [Browser voice deployment](BROWSER-VOICE-DEPLOYMENT.md).
+
+To send Exotel handoffs to Reception, set a separate random `SWAGAT_EXOTEL_HANDOFF_TOKEN` of at least 32 characters in the Render account app and the Exotel agent’s private environment. Set `SWAGAT_EXOTEL_NURSE_ID` in Render to the enabled triage staff ID whose phone is the sole member of the Exotel Connect group. Run one Render instance. The nurse opens `/triage` and selects **Available for Exotel calls**. The tab renews availability every eight seconds, and availability expires after twenty seconds. Reception assigns the case from **Calls & handoffs**. The agent can verify acceptance for the matching call and case for up to sixty seconds after the first request while the nurse is available.
+
+For Vernit’s laptop build, use its private `account.env` and `start-booking.ps1 -AccountBooking`. The standalone Exotel entry point in this repo also accepts `SWAGAT_PHONE_HANDOFF_ORIGIN` (the portal’s HTTPS origin) and `SWAGAT_EXOTEL_HANDOFF_TOKEN` when run with `--handoff`. Verify the shared setup with a fictional call, including a missed transfer, before using it in the demo.
 
 ## Checks and local rehearsal
 

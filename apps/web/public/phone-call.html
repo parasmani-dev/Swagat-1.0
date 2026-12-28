@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Call reception | Swagat</title>
+  <link rel="stylesheet" href="/design-system.css">
+  <link rel="stylesheet" href="/calling.css">
+  <script>try{document.documentElement.classList.toggle('dark',localStorage.getItem('swagat.theme')==='dark')}catch{}</script>
+</head>
+<body class="browser-caller">
+  <main class="caller-content">
+    <div class="caller-heading"><a class="ds-brand" href="/"><i>+</i>swagat</a></div>
+    <h1>Call reception</h1>
+    <p class="ds-description">Ask about hospital services, doctor availability, or appointments.</p>
+    <p class="caller-service" data-phone-caption role="status">Checking the reception number…</p>
+    <a class="ds-button ds-accent" data-phone-dial aria-disabled="true">Call reception</a>
+    <p class="caller-note">You can also dial the number on your phone.</p>
+    <a class="caller-return" href="/">← Back to Swagat</a>
+  </main>
+  <script type="module" src="/calling-entry.js"></script>
+</body>
+</html>

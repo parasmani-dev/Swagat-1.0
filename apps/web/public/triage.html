@@ -13,6 +13,10 @@
       <section class="hero"><h1>Triage desk</h1></section>
       <p class="notice">Swagat Care Hospital. Each nurse can view and update only their assigned requests. Staff acceptance does not confirm a telephone connection.</p>
       <section class="card"><label>Nurse access token<input id="nurse-token" type="password" autocomplete="off"></label><button id="nurse-connect">Sign in</button><button id="nurse-clear">Clear session</button></section>
+      <div id="phone-duty" hidden>
+        <label><input type="checkbox" id="phone-available"> Available for Exotel calls</label>
+        <p id="phone-duty-status" role="status"></p>
+      </div>
       <button id="refresh" type="button">Refresh queue</button>
       <p id="queue-status" class="notice" role="status"></p>
       <div id="cases"></div>

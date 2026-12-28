@@ -14,6 +14,7 @@ import wave
 
 import httpx
 from demo_booking import DemoBooking
+from visit_navigation import reports_current_chest_symptoms
 from pipecat.frames.frames import (
     InputAudioRawFrame, InputDTMFFrame, OutputAudioRawFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame,
 )
@@ -573,6 +574,17 @@ async def turn(client, sarvam, key, port, history, pcm, booking=None, request_he
     if not transcript:
         return b""
     command = transcript.lower().strip(" .!?")
+    if reports_current_chest_symptoms(transcript):
+        if keypad:
+            keypad.registration = None
+            keypad.closed = True
+        if booking:
+            booking.selected = booking.cancellation = booking.diagnostic = None
+        queued = request_help and await request_help("emergency")
+        reply = "For chest pain now, call local emergency services immediately. Do not wait for a nurse."
+        if queued:
+            reply += " I have also requested urgent staff assistance."
+        return await synthesize(client, sarvam, reply)
     if (not re.search(r"\b(?:not an emergency|no emergency|emergency department|emergency room)\b", command)
             and re.search(r"\b(?:emergency|ambulance|cannot breathe|can.t breathe|not breathing|unconscious)\b", command)):
         if keypad:

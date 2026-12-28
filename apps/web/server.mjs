@@ -121,7 +121,7 @@ export function createWebHandler({
       }
       return;
     }
-    const pages = { '/': '/workspaces.html','/patient':'/pin.html','/pin':'/pin.html','/reception':'/hospital.html','/hospital':'/hospital.html','/nurse':'/triage.html','/calling':'/browser-call.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
+    const pages = { '/': '/workspaces.html','/patient':'/pin.html','/pin':'/pin.html','/reception':'/hospital.html','/hospital':'/hospital.html','/nurse':'/triage.html','/calling':'/browser-call.html','/phone-call':'/phone-call.html', '/staff': '/supervisor.html', '/triage': '/triage.html' };
     if(!['GET','HEAD'].includes(request.method))return response.writeHead(405,{...jsonHeaders,Allow:'GET, HEAD'}).end(JSON.stringify({message:'Method not allowed.'}));
     const requested = pages[pathname]??pathname;
     const path = resolve(root,'.'+(requested.startsWith('/')?requested:'/'+requested));

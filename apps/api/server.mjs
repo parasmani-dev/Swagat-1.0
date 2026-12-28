@@ -590,7 +590,7 @@ export function createMockApi({ scheduling, mode = 'mock', clock = () => Date.no
   });
 }
 
-export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now(), patientPin = false, authenticateSession } = {}) {
+export async function createPostgresApi({ connectionString = process.env.DATABASE_URL, pool, verificationProvider, serviceToken = process.env.SWAGAT_SERVICE_TOKEN || 'mock-service', receptionPinToken = process.env.SWAGAT_PIN_RECEPTION_TOKEN, staff = fixture.staff, clock = () => Date.now(), patientPin = false, authenticateSession, canAssignExotel } = {}) {
   const { createPostgresScheduling } = await import('./persistence/postgres-scheduling.mjs');
   const { createPostgresAccess, createDemoVerificationProvider } = await import('./persistence/postgres-access.mjs');
   if (!pool && !connectionString) throw new Error('DATABASE_URL is required');
@@ -603,7 +603,7 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     pool = new Pool({ connectionString,...(schema?{options:`-c search_path=${schema}`}:{}) });
   }
   try {
-    const access = createPostgresAccess(pool, { provider: verificationProvider ?? createDemoVerificationProvider(), serviceToken, receptionPinToken, reject });
+    const access = createPostgresAccess(pool, { provider: verificationProvider ?? createDemoVerificationProvider(), serviceToken, receptionPinToken, reject, canAssignExotel });
     const { diagnosticSlots } = await import('./hospital/synthetic-fixtures.mjs');
     const { createSyntheticHospitalAdapter } = await import('./hospital/synthetic-adapter.mjs');
     const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
