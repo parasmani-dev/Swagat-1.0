@@ -41,7 +41,7 @@ test('fresh account deployment rejects a missing supervisor bootstrap code befor
 });
 test('deployed accounts use the Care database, enforce roles, and preserve sessions and bookings across restart',{skip:!process.env.TEST_DATABASE_URL},async t=>{
  const admin=new Pool({connectionString:process.env.TEST_DATABASE_URL});const schema='accounts_test_'+randomUUID().replaceAll('-','');await admin.query('CREATE SCHEMA '+schema);const pool=new Pool({connectionString:process.env.TEST_DATABASE_URL,options:'-c search_path='+schema});
- const origin='http://127.0.0.1:0',setupCode=randomUUID()+randomUUID(),env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:origin,ALLOW_INSECURE_LOCALHOST:'true',SUPERVISOR_SETUP_CODE:setupCode};let app;
+ const origin='http://127.0.0.1:0',setupCode=randomUUID()+randomUUID(),env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:origin,ALLOW_INSECURE_LOCALHOST:'true',SUPERVISOR_SETUP_CODE:setupCode,SWAGAT_PHONE_HANDOFF_SECRET:randomUUID()+randomUUID()};let app;
  t.after(async()=>{await app?.stop();await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();});
  const start=async()=>{app=await startApplication({pool,env,clock:()=>Date.parse('2026-12-27T00:00:00Z')});return 'http://127.0.0.1:'+app.server.address().port;};let base=await start();
  async function call(path,{body,session,csrf=true,method=body?'POST':'GET',headers={}}={}){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json',origin}:{}),...(session?{cookie:session.cookie,...(csrf?{'x-csrf-token':session.csrfToken}:{})}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();return {status:response.status,data:result,cookie:response.headers.get('set-cookie')?.split(';')[0],csrfToken:result.csrfToken};}
@@ -74,6 +74,23 @@ test('deployed accounts use the Care database, enforce roles, and preserve sessi
  assert.equal((await call(movePath,{session:others,body:input,headers:{'idempotency-key':randomUUID()}})).status,404);
  const invite=await call('/auth/invitations',{session:supervisor,body:{role:'triage',email:'nurse@example.test',staffId:hospital.data.nurses[0].staffId}});assert.equal(invite.status,201);
  const nurse=await call('/auth/triage/register',{body:{name:'Nurse',email:'nurse@example.test',password,invitation:invite.data.invitation}});assert.equal(nurse.status,201);assert.equal((await call('/v1/staff/hospital',{session:nurse})).status,403);assert.equal((await call('/v1/escalations',{session:nurse})).status,200);
+ const phoneHeaders={'x-swagat-phone-key':env.SWAGAT_PHONE_HANDOFF_SECRET};
+ const phoneCase={callId:'test-exotel-call-1',priority:'ROUTINE'};
+ assert.equal((await call('/phone-handoff/cases',{body:phoneCase,session:patient})).status,403);
+ const queued=await call('/phone-handoff/cases',{body:phoneCase,headers:phoneHeaders});
+ assert.equal(queued.status,200);
+ const urgent=await call('/phone-handoff/cases',{body:{...phoneCase,priority:'EMERGENCY'},headers:phoneHeaders});
+ assert.deepEqual(queued.data,urgent.data);
+ const {caseId}=urgent.data;
+ const supervisorCases=await call('/v1/escalations',{session:supervisor});
+ const callerCases=supervisorCases.data.filter(item=>item.caseId===caseId);
+ assert.equal(callerCases.length,1);
+ assert.equal(callerCases[0].priority,'EMERGENCY');
+ assert.match(callerCases[0].callId,/^phone:/);
+ assert.equal((await call('/v1/escalations/'+caseId+'/assign',{session:supervisor,body:{assigneeId:hospital.data.nurses[0].staffId}})).status,200);
+ assert.equal((await call('/v1/escalations/'+caseId,{session:nurse,method:'PATCH',body:{status:'ACCEPTED'}})).status,200);
+ assert.deepEqual((await call('/phone-handoff/status',{body:{callId:phoneCase.callId,caseId},headers:phoneHeaders})).data,{status:'ACCEPTED'});
+ assert.equal((await call('/phone-handoff/status',{body:{callId:'another-call',caseId},headers:phoneHeaders})).status,404);
  const retry=await call('/auth/triage/register',{body:{name:'Nurse',email:'nurse@example.test',password,invitation:invite.data.invitation}});assert.equal(retry.status,403);
  const issued=await call('/auth/patients/issue',{session:supervisor,body:{patientId:hospital.data.patients[0].patientId}});assert.equal(issued.status,201);assert.equal(issued.data.initialPassword,'123456');assert.equal((await call('/auth/patients/issue',{session:supervisor,body:{patientId:hospital.data.patients[0].patientId}})).status,409);const linked=await call('/auth/login',{body:{patientId:issued.data.patientId,password:'123456',role:'patient'}});assert.equal(linked.status,200);assert.equal(linked.data.user.passwordChangeRequired,true);assert.equal((await call('/patient-api/appointments',{session:linked})).status,403);assert.equal((await call('/auth/password',{session:linked,body:{currentPassword:'123456',newPassword:password}})).status,200);
  const validate=await call('/v1/staff/schedule/validate',{session:supervisor,body:{csv:hospital.data.csv}});assert.equal(validate.status,200);assert.equal(validate.data.changedSlots,0);
@@ -82,5 +99,5 @@ test('deployed accounts use the Care database, enforce roles, and preserve sessi
  assert.equal((await call('/auth/logout',{session:patient,body:{}})).status,200);assert.equal((await call('/auth/me',{session:patient})).status,401);
  assert.equal((await call('/auth/login',{body:{email:'patient@example.test',password,role:'patient'}})).status,400);assert.equal((await call('/auth/login',{body:{patientId:patient.data.user.patientId,password:'123456',role:'patient'}})).status,401);assert.equal((await call('/auth/login',{body:{patientId:patient.data.user.patientId,password:'Wrong Password 42!',role:'patient'}})).status,401);assert.equal((await call('/auth/login',{body:{patientId:patient.data.user.patientId,password,role:'patient'}})).status,200);
  for(let i=0;i<9;i++){const result=await call('/auth/login',{body:{patientId:'999999',password,role:'patient'}});if(i===8)assert.equal(result.status,429);}
- const calling=await call('/calling-config');assert.equal(calling.data.phone.available,false);assert.equal(calling.data.browser.available,false);
+ const calling=await call('/calling-config');assert.equal(calling.data.phone.available,true);assert.equal(calling.data.phone.dial,'tel:08040270332');assert.equal(calling.data.browser.available,false);
 });

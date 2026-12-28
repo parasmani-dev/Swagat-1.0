@@ -39,6 +39,8 @@ from vosk import KaldiRecognizer, Model, SetLogLevel
 from demo_booking import COMMANDS, DemoBooking, speak
 from realtime_directory import VoiceDirectory
 from patient_pin import PatientKeypad
+from phone_handoff import PhoneHandoff
+from visit_navigation import reports_current_chest_symptoms
 
 
 SAMPLE_RATE = 8000
@@ -46,6 +48,7 @@ RECOGNITION_RATE = 16000
 AUDIO_CHUNK_MS = 100
 BYTES_PER_CHUNK = SAMPLE_RATE * 2 * AUDIO_CHUNK_MS // 1000
 HELP_PHRASES = ("i need help", "wait i need help", "i want to speak to someone", "i need a person")
+CHEST_REPORTS = ("i have heart pain", "i have chest pain", "my heart hurts", "my chest hurts")
 HANDOFF_WAIT_SECONDS = 60
 HANDOFF_ROUTE_SECONDS = 20
 logger = logging.getLogger("uvicorn.error")
@@ -98,7 +101,7 @@ class PhoneConversation(FrameProcessor):
         super().__init__()
         self.booking = booking
         commands = COMMANDS if booking else ()
-        grammar = json.dumps([*HELP_PHRASES, *commands, "[unk]"])
+        grammar = json.dumps([*HELP_PHRASES, *CHEST_REPORTS, *commands, "[unk]"])
         self.recognizer = KaldiRecognizer(model, RECOGNITION_RATE, grammar)
         self.submit_case = submit_case
         self.detected = False
@@ -117,7 +120,15 @@ class PhoneConversation(FrameProcessor):
         await self.push_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame) and not self.detected:
             phrase = self.recognize(frame.audio)
-            if phrase in HELP_PHRASES:
+            if phrase and reports_current_chest_symptoms(phrase):
+                self.detected = True
+                try:
+                    audio = await asyncio.to_thread(speak, "For chest pain now, call local emergency services immediately. Do not wait for a nurse.")
+                    await self.push_frame(OutputAudioRawFrame(audio, SAMPLE_RATE, 1))
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    logger.warning("Could not play emergency guidance.")
+                await self.submit_case("emergency")
+            elif phrase in HELP_PHRASES:
                 self.detected = True
                 await self.submit_case(phrase)
             elif self.booking and phrase:
@@ -191,13 +202,14 @@ def create_app(
     demo_callers: dict[str, str] | None = None,
     patient_pin: bool = False,
     synthetic: bool = False,
+    phone_handoff: PhoneHandoff | None = None,
 ) -> FastAPI:
     if patient_pin and not synthetic:
         raise ValueError("PIN booking requires synthetic telephony.")
     if patient_pin and (not voice_keys or not demo_booking or demo_callers is not None):
         raise ValueError("PIN mode requires Sarvam booking without a caller map.")
     app = FastAPI()
-    requested_calls: set[str] = set()
+    requested_calls: dict[str, str] = {}
     approved_transfers: dict[str, float] = {}
     emergency_calls: set[str] = set()
     started_transfers: set[str] = set()
@@ -258,16 +270,26 @@ def create_app(
                 caller_counts[caller] = caller_counts.get(caller, 0) + 1
         transfer_task: asyncio.Task | None = None
 
+        def create_case(call_id, phrase):
+            if phone_handoff:
+                return phone_handoff.create_case(call_id, phrase)
+            return create_mock_case(call_id, phrase, api_port)
+
+        def accepted(case_id, call_id):
+            if phone_handoff:
+                return phone_handoff.accepted(case_id, call_id)
+            return triage_accepted(case_id, call_id, api_port)
+
         async def wait_for_nurse(case_id: str, call_id: str) -> None:
             deadline = monotonic() + HANDOFF_WAIT_SECONDS
             while monotonic() < deadline:
                 await asyncio.sleep(1)
                 try:
-                    accepted = await asyncio.to_thread(triage_accepted, case_id, call_id, api_port)
+                    nurse_accepted = await asyncio.to_thread(accepted, case_id, call_id)
                 except OSError:
                     continue
                 now = monotonic()
-                if accepted and now < deadline:
+                if nurse_accepted and now < deadline:
                     for expired_call in [key for key, expires in approved_transfers.items() if expires <= now]:
                         del approved_transfers[expired_call]
                     approved_transfers[call_id] = now + HANDOFF_ROUTE_SECONDS
@@ -280,18 +302,26 @@ def create_app(
             call_id = call.call_id
             if not call_id:
                 return False
-            if call_id in requested_calls:
+            previous = requested_calls.get(call_id)
+            if previous and (previous == "emergency" or phrase != "emergency"):
                 return transfer_task is not None
             # Reserve before posting so repeat speech or a reconnect cannot create a second case.
-            requested_calls.add(call_id)
+            requested_calls[call_id] = phrase
             try:
-                case_id = await asyncio.to_thread(create_mock_case, call_id, phrase, api_port)
+                case_id = await asyncio.to_thread(create_case, call_id, phrase)
                 logger.info("Created a supervisor case for a phone help request.")
                 if enable_handoff:
+                    if transfer_task:
+                        transfer_task.cancel()
                     transfer_task = asyncio.create_task(wait_for_nurse(case_id, call_id))
                 return True
             except OSError:
-                logger.warning("Could not confirm a case was created. Check the mock API before retrying.")
+                logger.warning("Could not confirm a phone handoff was queued.")
+                if phone_handoff:
+                    if previous:
+                        requested_calls[call_id] = previous
+                    else:
+                        requested_calls.pop(call_id, None)
                 return False
 
         async def emergency():
@@ -302,7 +332,7 @@ def create_app(
                 transfer_task.cancel()
             async def transfer():
                 try:
-                    await asyncio.to_thread(create_mock_case, call.call_id, "emergency", api_port)
+                    await asyncio.to_thread(create_case, call.call_id, "emergency")
                 except OSError:
                     logger.warning("Emergency alert unavailable.")
                 emergency_calls.add(call.call_id)
@@ -387,6 +417,12 @@ if __name__ == "__main__":
     parser.add_argument("--sarvam", action="store_true", help="Sarvam and OpenAI hospital conversation")
     parser.add_argument("--patient-pin", action="store_true", help="Reserved for synthetic protocol tests")
     options = parser.parse_args()
+    handoff_origin = os.environ.get("SWAGAT_PHONE_HANDOFF_ORIGIN", "")
+    handoff_secret = os.environ.get("SWAGAT_PHONE_HANDOFF_SECRET", "")
+    try:
+        phone_handoff = PhoneHandoff(handoff_origin, handoff_secret) if handoff_origin or handoff_secret else None
+    except ValueError as error:
+        parser.error(str(error))
     if options.patient_pin:
         parser.error("PIN booking is restricted to synthetic tests pending live privacy and provider validation.")
     demo_callers = None
@@ -424,6 +460,7 @@ if __name__ == "__main__":
             demo_booking=options.demo_booking,
             demo_callers=demo_callers,
             voice_keys=(key, sarvam) if options.sarvam else None,
+            phone_handoff=phone_handoff,
             outcome_token=os.environ.get("SWAGAT_TRANSFER_OUTCOME_TOKEN", ""),
             rate_limit_audio=load_greeting(options.rate_limit_audio) if options.rate_limit_audio else None,
         ),

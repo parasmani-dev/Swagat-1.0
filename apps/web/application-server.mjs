@@ -5,6 +5,7 @@ import {createWebHandler} from './server.mjs';
 import {createAccountStore,AccountError} from '../api/persistence/accounts.mjs';
 import {createBrowserVoice} from './browser-voice.mjs';
 import {callingConfiguration} from './voice-gateway.mjs';
+import {createPhoneHandoff} from './phone-handoff.mjs';
 
 const json=(response,status,body)=>response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(body));
 async function readJson(request){if(!request.headers['content-type']?.startsWith('application/json'))throw new AccountError(415,'JSON_REQUIRED','Send JSON.');let length=0;const chunks=[];for await(const chunk of request){length+=chunk.length;if(length>8192)throw new AccountError(413,'TOO_LARGE','Request is too large.');chunks.push(chunk);}try{const value=JSON.parse(Buffer.concat(chunks).toString());if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;}catch{throw new AccountError(400,'INVALID_JSON','Send a JSON object.');}}
@@ -24,6 +25,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
  const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
+ const phoneHandoff=createPhoneHandoff({secret:env.SWAGAT_PHONE_HANDOFF_SECRET,pool,accounts,readJson,json});
  let internal,server,browserVoice;
  const cookieName=local?'swagat_session':'__Host-swagat-session';
  const cookie=(token,expired=false)=>`${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired?0:3600}${local?'':'; Secure'}`;
@@ -55,11 +57,12 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
     if(path==='/patient-mode'&&request.method==='GET')return json(response,200,{authMode:'accounts',patientPin:false,profile:'care',diagnostics:true,mode:'postgres',...(clock||env.SWAGAT_DEMO_CLOCK?{referenceTime:new Date(clock?clock():Date.parse(env.SWAGAT_DEMO_CLOCK)).toISOString()}:{})});
     if(path==='/auth/config'&&request.method==='GET')return json(response,200,await accounts.config());
     if(path==='/index.html'&&request.method==='GET')return response.writeHead(302,{Location:'/patient'}).end();
+    if(path.startsWith('/phone-handoff/'))return await phoneHandoff(path,request,response);
     const token=cookieToken(request),session=token?await accounts.context(token):null;
     if(path.startsWith('/browser-voice/'))return await browserVoice.handle(path,request,response,session);
     if(path==='/browser-voice-client.js'&&request.method==='GET'&&browserVoiceClient)return response.writeHead(200,{'content-type':'text/javascript; charset=utf-8'}).end(browserVoiceClient);
     if(path==='/calling-config'&&request.method==='GET'){
-     const config=callingConfiguration({phoneNumber});
+     const config=callingConfiguration({phoneNumber,phoneEnabled:env.SWAGAT_PHONE_CALLS_ENABLED!=='false'});
      if(browserVoice.enabled)config.browser=session?.user.role==='patient'&&!session.user.passwordChangeRequired
       ?{available:true,mode:'deployed-voice',callerUrl:'/browser-call.html',message:'Ready for a browser call.'}
       :{...config.browser,message:'Sign in to an eligible patient account to use browser calling.'};

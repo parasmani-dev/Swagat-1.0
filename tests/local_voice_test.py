@@ -456,7 +456,7 @@ class LocalVoiceTests(unittest.TestCase):
         speech = ScriptedSpeech(model)
         transcript = "No, I don't need a staff assistance. I have to book an appointment."
         speech.turns = iter([
-            ('I have chest pain. Which doctor should I visit?', {'action': 'info_visit_navigation'}),
+            ('I have heart pain. Which doctor should I visit?', {'action': 'info_visit_navigation'}),
             ('I don’t need staff assistance. Which doctor should I visit for chest pain?', {'action': 'urgent'}),
             ('Which should I visit?', {'action': 'urgent'}),
             ("I don't need this staff assistance.", {'action': 'urgent'}),

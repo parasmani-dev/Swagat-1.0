@@ -57,7 +57,9 @@ Existing doctor availability supports CSV download, validation and sync. A futur
 
 ## Calling
 
-Phone `080 4027 0332` is display-only. There are no active `tel:` actions. Browser calling has a dedicated preview with disabled Start/End controls. No microphone, voice WebSocket, phone provider or message worker starts, even if provider credentials are present.
+The account portal links to `/phone-call`, where callers can dial the configured `SWAGAT_RECEPTION_PHONE` (default `080 4027 0332`). Set `SWAGAT_PHONE_CALLS_ENABLED=false` to disable the dial action on a deployment. For browser voice setup, see [Browser voice deployment](BROWSER-VOICE-DEPLOYMENT.md).
+
+To send Exotel handoffs into the deployed reception queue, set a separate random `SWAGAT_PHONE_HANDOFF_SECRET` (at least 32 characters) in the account app on Render and in the Exotel agent's private environment. Set `SWAGAT_PHONE_HANDOFF_ORIGIN` on the agent to the account app's HTTPS origin, with no trailing slash. Restart the updated Exotel agent with `--handoff`. The supervisor can assign incoming cases in **Calls & handoffs** and the assigned nurse can accept them. The agent uses the same case to check acceptance before the existing Exotel transfer. These settings change handoff routing only.
 
 ## Checks and local rehearsal
 

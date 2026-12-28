@@ -842,7 +842,9 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
             nonlocal handoff_task
             body = {'callId': call_id, 'priority': priority, 'browserStartedAt': started_at,
                     'summary': 'Browser caller requested staff assistance.'}
-            if conversation.department_id:
+            if priority == 'EMERGENCY':
+                body['summary'] = 'Browser caller requested urgent staff assistance.'
+            elif conversation.department_id:
                 body['departmentId'] = conversation.department_id
             else:
                 departments = await api.request('/directory/departments')
@@ -1143,7 +1145,8 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                     text = followup
                     questions.offer = False
                 stage = "Conversation or backend"
-                urgent = re.search(r'\b(?:emergency|urgent|ambulance)\b|आपातकाल|तुरंत मदद', text, re.I)
+                reported_urgent = reports_urgent_symptoms(text)
+                urgent = reported_urgent or re.search(r'\b(?:emergency|urgent|ambulance)\b|आपातकाल|तुरंत मदद', text, re.I)
                 reply = None
                 enquiry = text
                 if emergency_context:
@@ -1160,12 +1163,16 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                         booking_detail = memory.last_field or 'summary'
                     else:
                         booking_detail = same_call_booking_detail(text)
-                if emergency_reply(enquiry, None, clock()):
+                if not reported_urgent and emergency_reply(enquiry, None, clock()):
                     emergency = await api.request('/directory/emergency')
                     result = emergency_reply(enquiry, emergency, clock())
                 emergency_context = result is not None
                 category = visit_category(text, previous=conversation.visit_context)
-                if followup == '' or is_staff_cancellation(text) or reports_urgent_symptoms(text) or category in {'emergency', 'prompt_care', 'fracture'} or (not result and not urgent and prior_state not in {'id', 'pin'}
+                if reported_urgent:
+                    review_change.clear(conversation)
+                    scan_step = scan_proposal = pending_imaging = None
+                    reply = await conversation.handle(original_text)
+                elif followup == '' or is_staff_cancellation(text) or category in {'emergency', 'prompt_care', 'fracture'} or (not result and not urgent and prior_state not in {'id', 'pin'}
                         and ((not booking_detail or category)
                              and asks_which_doctor_to_visit(text, allow_implicit=bool(conversation.visit_context or conversation.case_requested))
                              or (questions.awaiting_visit_concern and category))):

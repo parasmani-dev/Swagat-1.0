@@ -4,7 +4,7 @@ import {request} from 'node:http';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {startFrontend} from '../apps/web/frontend-server.mjs';
-const routes=['/','/workspaces.html','/patient','/pin','/reception','/hospital','/nurse','/calling','/browser-call.html','/index.html','/not-found.html'];
+const routes=['/','/workspaces.html','/patient','/pin','/reception','/hospital','/nurse','/calling','/phone-call','/browser-call.html','/index.html','/not-found.html'];
 async function runtime(t,extra={}){const app=await startFrontend({env:{PORT:'0',HOST:'127.0.0.1',...extra}});t.after(()=>app.stop());return 'http://127.0.0.1:'+app.server.address().port;}
 test('frontend starts with no provider or database configuration and serves every public page',async t=>{
  const origin=await runtime(t);const health=await fetch(origin+'/health').then(r=>r.json());assert.equal(health.ok,true);assert.equal(health.backendConfigured,false);
