@@ -72,20 +72,86 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
       :{...config.browser,message:'Sign in to an eligible patient account to use browser calling.'};
      return json(response,200,config);
     }
-    const home={patient:'/patient',supervisor:'/reception',triage:'/nurse'};
-    const portal={patient:'patient',pin:'patient',reception:'supervisor',hospital:'supervisor',staff:'supervisor',supervisor:'supervisor',nurse:'triage',triage:'triage'}[path.slice(1).replace(/\.html$/,'')];
-    if(request.method==='GET'&&session&&portal&&portal!==session.user.role){
-      return response.writeHead(302,{'Cache-Control':'no-store',Location:home[session.user.role]+'?switch=sign-out-required'}).end();
-    }
+    // Serve the workspace shell so the user can confirm a role switch.
+    // Private API authorization remains enforced below and by the API server.
     if(path==='/hospital-directory'&&request.method==='GET'){
      const {hospitalFixture}=await import('../api/hospital/synthetic-fixtures.mjs');
      return json(response,200,hospitalFixture.directory??[]);
     }
-    if(path==='/auth/profile'&&request.method==='GET'){
+    if(path==='/auth/profile'&&(request.method==='GET'||request.method==='PUT')){
      if(session?.user.role!=='patient')throw new AccountError(403,'FORBIDDEN','Patient access required.');
      if(session.user.passwordChangeRequired)throw new AccountError(403,'PASSWORD_CHANGE_REQUIRED','Set a new password to continue.');
-     const {rows}=await pool.query('SELECT name,mobile,gender,extract(year from age(date_of_birth))::int AS age FROM swagat_patients WHERE patient_id=$1',[session.user.patientId]);
-     return json(response,200,{...rows[0],patientId:session.user.patientId});
+     const bloodGroups=['','A+','A-','B+','B-','AB+','AB-','O+','O-','Unknown'];
+     const languages=['English','Hindi','Bengali','Tamil','Telugu','Marathi','Gujarati','Kannada','Malayalam','Other'];
+     const relations=['','Spouse','Parent','Child','Sibling','Guardian','Friend','Other'];
+     const cleanText=(value,max=160)=>typeof value==='string'?value.trim().slice(0,max):'';
+     const cleanNum=(value,min,max)=>{if(value===null||value===undefined||value==='')return null;const n=Number(value);if(!Number.isFinite(n)||n<min||n>max)throw new AccountError(400,'INVALID_PROFILE','Enter a valid numeric measurement.');return Math.round(n*10)/10;};
+     const readProfile=async()=>{
+      const {rows}=await pool.query(`SELECT p.name,p.mobile,p.gender,p.date_of_birth AS "dateOfBirth",
+       extract(year from age(p.date_of_birth))::int AS age,p.whatsapp_opt_in AS "whatsappOptIn",
+       COALESCE(pr.email,'') AS email,COALESCE(pr.preferred_language,'English') AS "preferredLanguage",
+       COALESCE(pr.address_line,'') AS "addressLine",COALESCE(pr.city,'') AS city,COALESCE(pr.state,'') AS state,
+       COALESCE(pr.postal_code,'') AS "postalCode",COALESCE(pr.emergency_contact_name,'') AS "emergencyContactName",
+       COALESCE(pr.emergency_contact_relation,'') AS "emergencyContactRelation",COALESCE(pr.emergency_contact_phone,'') AS "emergencyContactPhone",
+       COALESCE(pr.blood_group,'') AS "bloodGroup",pr.height_cm AS "heightCm",pr.weight_kg AS "weightKg",
+       COALESCE(pr.allergies,'') AS allergies,COALESCE(pr.chronic_conditions,'') AS "chronicConditions",
+       COALESCE(pr.current_medications,'') AS "currentMedications",COALESCE(pr.past_surgeries,'') AS "pastSurgeries",
+       COALESCE(pr.insurance_provider,'') AS "insuranceProvider",COALESCE(pr.insurance_policy_number,'') AS "insurancePolicyNumber",
+       COALESCE(pr.abha_id,'') AS "abhaId",p.sms_opt_in AS "smsOptIn",pr.updated_at AS "updatedAt"
+       FROM swagat_patients p LEFT JOIN swagat_patient_profiles pr ON pr.patient_id=p.patient_id WHERE p.patient_id=$1`,[session.user.patientId]);
+      const row=rows[0]??{};
+      if(row.heightCm!=null)row.heightCm=Number(row.heightCm);
+      if(row.weightKg!=null)row.weightKg=Number(row.weightKg);
+      return {...row,patientId:session.user.patientId};
+     };
+     if(request.method==='GET')return json(response,200,await readProfile());
+     checkOrigin(request);
+     if(request.headers['x-csrf-token']!==session.csrfToken)throw new AccountError(403,'CSRF_REJECTED','Refresh the page and try again.');
+     const body=await readJson(request);
+     for(const key of ['smsOptIn','whatsappOptIn']){
+      if(Object.hasOwn(body,key)&&typeof body[key]!=='boolean')throw new AccountError(400,'INVALID_PROFILE','Choose a valid notification preference.');
+     }
+     const email=cleanText(body.email,120);
+     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new AccountError(400,'INVALID_EMAIL','Enter a valid email address.');
+     const preferredLanguage=languages.includes(body.preferredLanguage)?body.preferredLanguage:'English';
+     const emergencyContactRelation=relations.includes(body.emergencyContactRelation)?body.emergencyContactRelation:'';
+     const bloodGroup=bloodGroups.includes(body.bloodGroup)?body.bloodGroup:'';
+     const emergencyContactPhone=cleanText(body.emergencyContactPhone,30);
+     if(emergencyContactPhone&&!/^[+0-9()\-\s]{7,25}$/.test(emergencyContactPhone))throw new AccountError(400,'INVALID_PHONE','Enter a valid emergency contact phone number.');
+     const heightCm=cleanNum(body.heightCm,30,260);
+     const weightKg=cleanNum(body.weightKg,1,400);
+     const db=await pool.connect();
+     try{
+      await db.query('BEGIN');
+      if(Object.hasOwn(body,'smsOptIn')||Object.hasOwn(body,'whatsappOptIn')){
+       await db.query('UPDATE swagat_patients SET whatsapp_opt_in=COALESCE($2,whatsapp_opt_in),sms_opt_in=COALESCE($3,sms_opt_in) WHERE patient_id=$1',
+        [session.user.patientId,body.whatsappOptIn??null,body.smsOptIn??null]);
+      }
+      await db.query(`INSERT INTO swagat_patient_profiles(
+       patient_id,email,preferred_language,address_line,city,state,postal_code,
+       emergency_contact_name,emergency_contact_relation,emergency_contact_phone,
+       blood_group,height_cm,weight_kg,allergies,chronic_conditions,current_medications,past_surgeries,
+       insurance_provider,insurance_policy_number,abha_id,updated_at
+      ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
+      ON CONFLICT(patient_id) DO UPDATE SET
+       email=EXCLUDED.email,preferred_language=EXCLUDED.preferred_language,address_line=EXCLUDED.address_line,
+       city=EXCLUDED.city,state=EXCLUDED.state,postal_code=EXCLUDED.postal_code,
+       emergency_contact_name=EXCLUDED.emergency_contact_name,emergency_contact_relation=EXCLUDED.emergency_contact_relation,
+       emergency_contact_phone=EXCLUDED.emergency_contact_phone,blood_group=EXCLUDED.blood_group,
+       height_cm=EXCLUDED.height_cm,weight_kg=EXCLUDED.weight_kg,allergies=EXCLUDED.allergies,
+       chronic_conditions=EXCLUDED.chronic_conditions,current_medications=EXCLUDED.current_medications,
+       past_surgeries=EXCLUDED.past_surgeries,insurance_provider=EXCLUDED.insurance_provider,
+       insurance_policy_number=EXCLUDED.insurance_policy_number,abha_id=EXCLUDED.abha_id,
+       updated_at=now()`,
+      [session.user.patientId,email,preferredLanguage,cleanText(body.addressLine,200),cleanText(body.city,80),
+       cleanText(body.state,80),cleanText(body.postalCode,20),cleanText(body.emergencyContactName,120),
+       emergencyContactRelation,emergencyContactPhone,bloodGroup,heightCm,weightKg,
+       cleanText(body.allergies,400),cleanText(body.chronicConditions,400),cleanText(body.currentMedications,400),
+       cleanText(body.pastSurgeries,400),cleanText(body.insuranceProvider,120),cleanText(body.insurancePolicyNumber,80),
+       cleanText(body.abhaId,40)]);
+      await db.query('COMMIT');
+     }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
+     return json(response,200,await readProfile());
     }
     if(path.startsWith('/auth/')){
      if(path==='/auth/me'&&request.method==='GET'){if(!session)return json(response,401,{message:'Sign in to continue.'});return json(response,200,{user:session.user,csrfToken:session.csrfToken});}

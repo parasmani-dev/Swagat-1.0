@@ -1,0 +1,78 @@
+.hero-title-line {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  overflow: hidden;
+  padding-block: .06em .13em;
+  margin-block: -.06em -.13em;
+}
+
+.hero-title-line > span { display: block; }
+
+@media (prefers-reduced-motion: no-preference) {
+  body.welcome { overflow-x: clip; }
+  .hero-backdrop { transform: translate3d(0, var(--page-far-offset, 0px), 0); }
+  .hero-backdrop::after { transform: translate3d(0, var(--page-near-offset, 0px), 0); }
+
+  .welcome main > :is(.section, .closing-section) {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .welcome main > :is(.section, .closing-section)::before {
+    content: "";
+    position: absolute;
+    inset: 0 calc(50% - 50vw);
+    z-index: -1;
+    pointer-events: none;
+    background: radial-gradient(circle, #758ba678 1px, transparent 2px) 0 0 / 18px 18px;
+    mask-image: radial-gradient(ellipse at 86% 50%, black 10%, transparent 65%);
+    transform: translate3d(0, var(--section-offset, 0px), 0);
+  }
+
+  .welcome #workspaces::before { scale: -1 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) and (pointer: fine) {
+  .welcome main > .care-feed::before {
+    translate: var(--dots-x, 0px) var(--dots-y, 0px);
+    transition: translate 260ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-title-line > span {
+    animation: hero-title-enter 1.24s cubic-bezier(.22, .72, .28, 1) .12s both;
+  }
+
+  .hero-title-line:nth-of-type(2) > span {
+    animation-delay: .29s;
+  }
+
+  .welcome-hero > :is(.pill, p, .hero-actions) {
+    animation: hero-detail-enter 1.08s cubic-bezier(.22, .72, .28, 1) both;
+  }
+
+  .welcome-hero > p { animation-delay: .43s; }
+  .welcome-hero > .hero-actions { animation-delay: .56s; }
+  .hero-title-line:nth-of-type(3) > span { animation-delay: .43s; }
+
+  .welcome-hero > .hero-actions:focus-within { animation: none; }
+}
+
+@keyframes hero-title-enter {
+  from { opacity: 0; transform: translate3d(0, 106%, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes hero-detail-enter {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+body.welcome { overflow-x: clip; }
+
+/* Lift the controls visually without changing the preview's layout position. */
+.welcome-hero > :is(.pill, h1, p:not(.preview-caption), .hero-actions, .preview-controls) {
+  translate: 0 calc(-1 * clamp(12px, 2.6vw, 28px));
+}

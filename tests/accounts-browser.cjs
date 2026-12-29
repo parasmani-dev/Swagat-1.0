@@ -8,7 +8,7 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   const {startApplication}=await import('../apps/web/application-server.mjs');app=await startApplication({pool,env:{PORT:String(port),HOST:'127.0.0.1',APP_ORIGIN:origin,ALLOW_INSECURE_LOCALHOST:'true',SUPERVISOR_SETUP_CODE:setupCode},clock:()=>Date.parse('2026-12-27T00:00:00Z')});
   browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});const errors=[];const observe=p=>p.on('pageerror',e=>errors.push(e.message));
   const supervisorContext=await browser.newContext({reducedMotion:'reduce',viewport:{width:1440,height:1000}}),supervisor=await supervisorContext.newPage();observe(supervisor);await supervisor.goto(origin+'/reception');await supervisor.getByRole('button',{name:'Create an account',exact:true}).click();await supervisor.getByLabel('Full name',{exact:true}).fill('Demo Supervisor');await supervisor.getByLabel('Email',{exact:true}).fill('supervisor@example.test');await supervisor.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await supervisor.getByLabel('First-supervisor setup code').fill(setupCode);await supervisor.getByRole('button',{name:'Create account',exact:true}).click();await supervisor.locator('#auth').waitFor({state:'hidden'});await supervisor.locator('#metrics').getByText('3162',{exact:true}).waitFor();
-  const patientContext=await browser.newContext({reducedMotion:'reduce',viewport:{width:1440,height:1000}}),patient=await patientContext.newPage();observe(patient);patient.on('dialog',dialog=>dialog.accept());await patient.goto(origin+'/patient');await patient.getByRole('button',{name:'Create an account',exact:true}).click();await patient.getByLabel('Full name',{exact:true}).fill('New Patient');await patient.getByLabel('Phone with country code').fill('+12025559891');await patient.getByLabel('Date of birth').fill('1996-02-03');await patient.getByLabel('Sex / gender').selectOption('undisclosed');await patient.getByRole('button',{name:'Create account',exact:true}).click();await patient.getByRole('heading',{name:'Set your new password'}).waitFor();const patientId=await patient.evaluate(()=>window.swagatAccountUser.patientId);await patient.getByLabel('Current password').fill('123456');await patient.getByLabel('New password').fill('Demo Secure Password 42!');await patient.getByRole('button',{name:'Set new password'}).click();await patient.locator('#auth-card').waitFor({state:'hidden'});await patient.locator('.ds-sidebar a[href="#book-consultation"]').click();await patient.locator('#booking-doctor option').first().waitFor({state:'attached'});await patient.locator('#find-slots').click();await patient.locator('.booking-date').first().click();await patient.locator('#booking-slots .slot').first().click();await patient.locator('#confirm-booking').click();await patient.getByText('Appointment confirmed. You can view it below.',{exact:true}).waitFor();await patient.locator('.ds-sidebar a[href="#appointment-list"]').click();await patient.locator('#appointment-list article').first().waitFor();await patient.reload();await patient.locator('#auth-card').waitFor({state:'hidden'});await patient.locator('#appointment-list article').first().waitFor();
+  const patientContext=await browser.newContext({reducedMotion:'reduce',viewport:{width:1440,height:1000}}),patient=await patientContext.newPage();observe(patient);patient.on('dialog',dialog=>dialog.accept());await patient.goto(origin+'/patient');await patient.getByRole('button',{name:'Create an account',exact:true}).click();await patient.getByLabel('Full name',{exact:true}).fill('New Patient');await patient.getByLabel('Phone with country code').fill('+12025559891');await patient.getByLabel('Date of birth').fill('1996-02-03');await patient.getByLabel('Sex / gender').selectOption('undisclosed');await patient.getByRole('button',{name:'Create account',exact:true}).click();await patient.getByRole('heading',{name:'Set your new password'}).waitFor();const patientId=await patient.evaluate(()=>window.swagatAccountUser.patientId);await patient.getByLabel('Current password').fill('123456');await patient.getByLabel('New password').fill('Demo Secure Password 42!');await patient.getByRole('button',{name:'Set new password'}).click();await patient.locator('#auth-card').waitFor({state:'hidden'});await patient.locator('.ds-sidebar a[href="#book-consultation"]').click();await patient.locator('#booking-department option:not([disabled])').first().waitFor({state:'attached'});await patient.locator('#booking-department').selectOption(await patient.locator('#booking-department option:not([disabled])').first().getAttribute('value'));await patient.locator('#booking-doctor option:not([disabled])').first().waitFor({state:'attached'});await patient.locator('#booking-doctor').selectOption(await patient.locator('#booking-doctor option:not([disabled])').first().getAttribute('value'));await patient.locator('#find-slots').click();await patient.locator('.booking-date').first().click();await patient.locator('#booking-slots .slot').first().click();await patient.locator('#confirm-booking').click();await patient.getByText('Appointment confirmed. You can view it below.',{exact:true}).waitFor();await patient.locator('.ds-sidebar a[href="#appointment-list"]').click();await patient.locator('#appointment-list article').first().waitFor();await patient.reload();await patient.locator('#auth-card').waitFor({state:'hidden'});await patient.locator('#appointment-list article').first().waitFor();
 
   const original=await patient.evaluate(()=>fetch('/patient-api/appointments').then(r=>r.json()).then(rows=>rows.find(row=>row.kind==='CONSULTATION'&&row.status==='CONFIRMED')));
   const appointmentCard=patient.locator('[data-appointment-id="'+original.appointmentId+'"]');
@@ -39,7 +39,7 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   const nurseContext=await browser.newContext({reducedMotion:'reduce',viewport:{width:1440,height:1000}}),nurse=await nurseContext.newPage();observe(nurse);await nurse.goto(url);await nurse.getByLabel('Full name',{exact:true}).fill('Demo Nurse');await nurse.getByLabel('Email',{exact:true}).fill('nurse@example.test');await nurse.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await nurse.getByRole('button',{name:'Create account',exact:true}).click();await nurse.locator('#queue-status').getByText('No requests assigned to your account.',{exact:true}).waitFor();
   await patient.locator('.ds-sidebar a[href="#patient-details"]').click();
   await patient.locator('#patient-details h2').waitFor();
-  assert.match(await patient.locator('#patient-details dl').innerText(),/New Patient/);
+  assert.match(await patient.locator('#patient-details dl.profile-grid').innerText(),/New Patient/);
   await patient.locator('.ds-sidebar a[href="#patient-directory"]').click();await patient.locator('#patient-directory summary').first().click();
   await supervisor.locator('[data-view=nursing]').click();
   assert((await supervisor.locator('#events .recent-booking').count())<=3);
@@ -52,11 +52,19 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await supervisor.locator('[data-view=schedule]').click();
   await supervisor.locator('#roster summary').first().click();
   await supervisor.locator('#roster details[open] tbody tr').first().waitFor();
-  for(const [page,other,own] of [[supervisor,'/patient','/reception'],[patient,'/nurse','/patient'],[nurse,'/reception','/nurse']]){
-    await page.goto(origin+other);
-    assert.equal(new URL(page.url()).pathname,own);
-    await page.getByRole('button',{name:'Sign out and choose a workspace'}).waitFor();
-    assert.equal(await page.locator('.ds-switch,[aria-label="Other workspaces"]').count(),0);
+  for(const [page,own,identity] of [[supervisor,'/reception','supervisor@example.test'],[patient,'/patient',patientId],[nurse,'/nurse','nurse@example.test']]){
+   for(const other of ['/patient','/reception','/nurse'].filter(path=>path!==own)){
+    await page.goto(origin+'/workspaces.html#workspaces');await page.locator('#workspaces a[href="'+other+'"]').click();
+    await page.getByRole('heading',{name:'Switch workspaces?'}).waitFor();
+    assert.equal(await page.evaluate(()=>fetch('/auth/me').then(r=>r.status)),200);
+    await page.getByRole('button',{name:'Sign out and continue'}).click();
+    await page.getByRole('button',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,other);
+    assert.equal(await page.evaluate(()=>fetch('/auth/me').then(r=>r.status)),401);
+    assert.equal(await page.evaluate(()=>fetch('/v1/staff/hospital').then(r=>r.status)),401);
+    await page.goto(origin+own);await page.getByLabel(own==='/patient'?'Patient ID':'Email',{exact:true}).fill(identity);
+    await page.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+    await page.locator(own==='/patient'?'#auth-card':own==='/reception'?'#auth':'#nurse-auth').waitFor({state:'hidden'});
+   }
   }
   await supervisor.locator('[data-view=reservations]').click();
   let continueSession;
@@ -103,13 +111,21 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await patient.getByLabel('Patient ID').fill(patientId);await patient.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await patient.getByRole('button',{name:'Sign in',exact:true}).click();await patient.locator('#auth-card').waitFor({state:'hidden'});
   await supervisor.setViewportSize({width:1440,height:1000});await supervisor.screenshot({path:path.resolve(__dirname,'../.local/accounts-supervisor.png'),fullPage:true});await patient.screenshot({path:path.resolve(__dirname,'../.local/accounts-patient.png'),fullPage:true});
   assert.equal(await nurse.locator('.ds-brand').getAttribute('href'),'/workspaces.html');
-  await nurse.locator('.ds-menu').click();
+  await nurse.setViewportSize({width:1440,height:1000});
   await nurse.locator('.ds-switch-account').click();
   await nurse.waitForURL(origin+'/workspaces.html#workspaces');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);
   await nurse.locator('#workspaces a[href="/reception"]').click();
-  await nurse.getByRole('button',{name:'Sign out and choose a workspace'}).click();
+  await nurse.getByRole('heading',{name:'Switch workspaces?'}).waitFor();
+  assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);
+  await nurse.getByRole('link',{name:'Return to current workspace'}).click();
+  await nurse.waitForURL(origin+'/nurse');
+  await nurse.locator('.ds-switch-account').click();
   await nurse.waitForURL(origin+'/workspaces.html#workspaces');
+  await nurse.locator('#workspaces a[href="/reception"]').click();
+  await nurse.getByRole('button',{name:'Sign out and continue'}).click();
+  await nurse.getByRole('button',{name:'Sign in',exact:true}).waitFor();
+  assert.equal(new URL(nurse.url()).pathname,'/reception');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),401);
   assert.deepEqual(errors,[]);console.log(JSON.stringify({supervisor:'registered and loaded the Care dataset',patient:'registered, booked, rescheduled, tested keep-current/conflict/empty states, restored session and signed in again',nurse:'registered from supervisor invitation',responsiveChecks:checks,pageErrors:errors},null,2));
  }finally{await browser?.close();await app?.stop();await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();}

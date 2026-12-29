@@ -1,1 +1,413 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Swagat — A warmer welcome to care</title><link rel="stylesheet" href="/design-system.css"><link rel="stylesheet" href="/welcome.css"><script>try{document.documentElement.classList.toggle('dark',localStorage.getItem('swagat.theme')==='dark')}catch{}</script><link rel="stylesheet" href="/calling.css"><script type="module" src="/calling-entry.js"></script><link rel="manifest" href="/manifest.json"></head><body class="welcome"><header class="welcome-nav"><a class="ds-brand" href="/workspaces.html"><i>+</i>swagat</a><nav><a href="#workflow">How it works</a><a href="#workspaces">Sign in ↗</a><button id="welcome-theme" class="secondary" aria-label="Toggle color theme">◐</button></nav></header><main><section class="welcome-hero"><small>ONE CONNECTED HOSPITAL. A PLACE FOR EVERY PERSON.</small><h1><span>A warmer welcome.</span><br>A clearer next step.</h1><p>From the first patient request to the right care team.<br>Thoughtful reception, connected by one shared system.</p><a class="ds-button" href="#workspaces">Find your workspace ↗</a><div class="welcome-preview"><div><span class="badge">CONNECTED CARE</span><h2>Three workspaces.<br>One shared picture.</h2><p>Appointments and staff handoffs stay connected. Each person sees the tools and records for their role.</p></div><div class="preview-flow"><span>01 / Patient request</span><span>02 / Reception coordinates</span><span>03 / Care team follows through</span></div></div></section><section id="workspaces" class="welcome-section"><small>CHOOSE YOUR SPACE</small><h2>Everything you need.<br>Right where you belong.</h2><div class="workspace-cards"><article class="card"><img src="/landing/aetherfield/icon-clarity.svg" alt="" width="42" height="42"><small>01 / PATIENTS</small><h3>Your next visit, made simpler.</h3><p>Find a doctor, choose an available time, and manage your own appointments.</p><a class="ds-button" href="/patient">Patient portal ↗</a></article><article class="card"><img src="/landing/aetherfield/icon-systems.svg" alt="" width="42" height="42"><small>02 / RECEPTION</small><h3>A calmer, connected front desk.</h3><p>See the shared roster, coordinate requests, and assign the next step to the right team.</p><a class="ds-button" href="/reception">Reception dashboard ↗</a></article><article class="card"><img src="/landing/aetherfield/icon-progress.svg" alt="" width="42" height="42"><small>03 / CARE TEAM</small><h3>Clear handoffs. Thoughtful care.</h3><p>Review your assigned requests, accept a handoff, and keep the team updated.</p><a class="ds-button" href="/nurse">Nurse workspace ↗</a></article></div></section><section id="workflow" class="welcome-section welcome-workflow"><div><small>FROM FIRST HELLO TO FOLLOW-THROUGH</small><h2>A clear path.<br>A human touch.</h2><p class="ds-description">A shared foundation for patient reception and hospital operations.</p></div><div><article><small>001</small><h3>Answer</h3><p>Give every patient a clear place to start.</p></article><article><small>002</small><h3>Route</h3><p>Coordinate requests with the right department and care team.</p></article><article><small>003</small><h3>Schedule</h3><p>Use the shared doctor roster and available appointment slots.</p></article><article><small>004</small><h3>Verify & follow through</h3><p>Confirm appointment details and track recorded staff handoffs.</p></article></div></section><aside class="welcome-cta"><h2>Good care starts with a good welcome.</h2><a class="ds-button" href="/patient">Plan your next visit ↗</a></aside></main><footer class="welcome-footer"><div><span>Swagat Care Hospital</span><span>Patient · Reception · Care team</span></div><div class="welcome-word">swagat</div><small>Local connected preview · Fictional hospital records</small></footer><script>document.querySelector('#welcome-theme').onclick=()=>{const dark=document.documentElement.classList.toggle('dark');try{localStorage.setItem('swagat.theme',dark?'dark':'light')}catch{}};</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#fdfcfa">
+<meta name="description" content="Meet Swagat. One connected hospital reception for patients, front desk teams, and care teams.">
+<title>Swagat — A warmer welcome to care</title>
+<link rel="icon" href="/swagat-icon.svg?v=starburst" type="image/svg+xml">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/welcome.css?v=workflow-type">
+<script type="module" src="/welcome.js">
+</script>
+<link rel="stylesheet" href="/welcome-motion.css?v=hero-lift">
+<script type="module" src="/welcome-motion.js"></script>
+<link rel="stylesheet" href="/care-feed.css?v=feed-spacing">
+<script type="module" src="/care-feed.js?v=smooth-transition"></script>
+<link rel="stylesheet" href="/footer-terminal.css?v=crt-footer-4">
+<script type="module" src="/footer-terminal.js?v=crt-footer-4"></script>
+</head>
+<body class="welcome">
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="hero-backdrop" aria-hidden="true">
+</div>
+<header class="welcome-nav">
+<a class="brand" href="/" aria-label="Swagat home">
+<span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="butt" width="20" height="20"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg></span>swagat.</a>
+<nav aria-label="Main navigation">
+<a href="#features">Features</a>
+<a href="#workflow">How it works</a>
+<a href="#workspaces">Workspaces</a>
+</nav>
+<a class="button button-small" href="#workspaces">Sign in <span aria-hidden="true">↗</span>
+</a>
+</header>
+<main id="main">
+<section class="welcome-hero" aria-labelledby="hero-title">
+<span class="pill">
+<span class="status-dot">
+</span> A little more human. A lot more connected.</span>
+<h1 id="hero-title"><span class="hero-title-line"><span>Meet Swagat,</span></span><br><span class="hero-title-line"><span>A warmer welcome</span></span><br><span class="hero-title-line"><span>to better care.</span></span></h1>
+<p>One thoughtful space for your hospital’s everyday.<br class="desktop-break"> Connecting patients, reception, and care teams —<br class="desktop-break"> from the first hello to the next step.</p>
+<div class="hero-actions">
+<a class="button" href="/patient">Patient portal <span aria-hidden="true">↗</span>
+</a>
+<a class="button button-light" href="#workspaces">Find your workspace <span aria-hidden="true">↓</span>
+</a>
+</div>
+<div class="preview-controls" role="group" aria-label="Workspace preview">
+<button type="button" aria-pressed="true" data-preview="reception">▦ &nbsp; Reception</button>
+<button type="button" aria-pressed="false" data-preview="patient">♡ &nbsp; Patient</button>
+<button type="button" aria-pressed="false" data-preview="nurse">✳ &nbsp; Care team</button>
+</div>
+<div class="app-preview" aria-label="Illustrative workspace preview">
+<div class="preview-titlebar">
+<span>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+</span>
+<span>swagat · a connected care workspace</span>
+<span class="preview-label">ILLUSTRATIVE PREVIEW</span>
+</div>
+<div class="preview-body">
+<aside class="preview-sidebar">
+<span class="preview-brand">✳ swagat.</span>
+<small>YOUR WORKSPACE</small>
+<span class="selected" data-preview-nav>▦ &nbsp; Overview</span>
+<span>▤ &nbsp; Appointments</span>
+<span>◷ &nbsp; Doctor availability</span>
+<span>⇄ &nbsp; Care handoffs</span>
+<div class="sidebar-note">
+<span class="status-dot">
+</span> A place for every person.</div>
+</aside>
+<div class="preview-main">
+<div class="preview-breadcrumb">Swagat / <strong data-preview-role>Reception</strong>
+<span class="avatar" aria-hidden="true">S</span>
+</div>
+<div class="preview-greeting">
+<div>
+<span class="eyebrow">A CLEARER PICTURE OF YOUR DAY</span>
+<h2 data-preview-title>A good day starts here.</h2>
+<p data-preview-description>Your appointments, care teams, and next steps. All together.</p>
+</div>
+<span class="date-chip">Your hospital, connected ↗</span>
+</div>
+<div class="preview-stats">
+<div>
+<span data-stat-label="0">Appointments today</span>
+<strong data-stat="0">24 <small>↗ Scheduled</small>
+</strong>
+<div class="mini-chart" aria-hidden="true">
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+</div>
+</div>
+<div>
+<span data-stat-label="1">Doctors available</span>
+<strong data-stat="1">08 <small>Across departments</small>
+</strong>
+<span class="stat-foot">The right care. The right time.</span>
+</div>
+<div>
+<span data-stat-label="2">Care handoffs</span>
+<strong data-stat="2">03 <small>For team review</small>
+</strong>
+<span class="stat-foot">
+<span class="status-dot">
+</span> Every next step accounted for</span>
+</div>
+</div>
+<div class="preview-bottom">
+<div class="appointment-preview">
+<div class="panel-title">
+<strong data-panel-title>Today’s appointments</strong>
+<span>Sample appointments</span>
+</div>
+<div class="mock-table">
+<span>PATIENT</span>
+<span>DEPARTMENT</span>
+<span>STATUS</span>
+<strong>
+<b class="person-icon">AK</b> A. Kumar</strong>
+<span>General medicine</span>
+<span class="tag sage">Confirmed</span>
+<strong>
+<b class="person-icon peach">PS</b> P. Sharma</strong>
+<span>Cardiology</span>
+<span class="tag cream">Upcoming</span>
+<strong>
+<b class="person-icon blue">RN</b> R. Nair</strong>
+<span>Orthopaedics</span>
+<span class="tag sage">Confirmed</span>
+</div>
+</div>
+<div class="next-step">
+<span class="eyebrow">Thoughtful by design</span>
+<span class="next-symbol" aria-hidden="true">✳</span>
+<h3>A clear next step.<br>For everyone.</h3>
+<p>Less back and forth.<br>More time for care.</p>
+</div>
+</div>
+</div>
+</div>
+</div>
+<p class="preview-caption">A preview of what connected care can feel like. Sample data shown.</p>
+</section>
+<section id="features" class="section features-section">
+<div class="section-intro">
+<span class="eyebrow">Less friction. More care.</span>
+<h2>A platform that really<br>knows your hospital.</h2>
+<p>Every request has a person behind it. Bring appointments, availability, and care handoffs into one shared picture, so nothing gets lost between teams.</p>
+</div>
+<div class="feature-orbit" aria-hidden="true">
+<span class="orbit-ring ring-one">
+</span>
+<span class="orbit-ring ring-two">
+</span>
+<span class="orbit-center">✳</span>
+<span class="orbit-icon icon-one">♡</span>
+<span class="orbit-icon icon-two">▦</span>
+<span class="orbit-icon icon-three">↗</span>
+<span class="orbit-icon icon-four">☏</span>
+<span class="orbit-icon icon-five">⇄</span>
+<span class="orbit-icon icon-six">✚</span>
+</div>
+</section>
+<section id="workflow" class="section workflow-section">
+<div class="activity-feed">
+<div class="feed-head">
+<span class="status-dot">
+</span> How care connects
+</div>
+<article>
+<span class="feed-icon sage">♡</span>
+<div>
+<strong>Find a doctor</strong>
+<p>Explore departments and available doctors.</p>
+</div>
+</article>
+<article>
+<span class="feed-icon cream">▦</span>
+<div>
+<strong>Book an appointment</strong>
+<p>Choose from the hospital’s available slots.</p>
+</div>
+</article>
+<article>
+<span class="feed-icon blue">⇄</span>
+<div>
+<strong>Follow up on requests</strong>
+<p>Review assigned requests and recorded handoffs.</p>
+</div>
+</article>
+</div>
+<div class="section-intro">
+<span class="eyebrow">From first hello to follow-through</span>
+<h2>Good care starts<br>with a clear next step.</h2>
+<p>Help patients find their way. Give reception a calmer day. Keep care teams in the loop. Swagat brings the everyday details together, with a place for every role.</p>
+<a class="text-link" href="#workspaces">Find your place in Swagat <span>↗</span>
+</a>
+</div>
+</section>
+<section id="workspaces" class="section workspace-section">
+<div class="section-intro">
+<span class="eyebrow">One hospital. Three connected spaces.</span>
+<h2>Right where you belong.</h2>
+<p>Your tools, your next steps, your space.</p>
+</div>
+<div class="workspace-cards">
+<article>
+<span class="workspace-icon sage">♡</span>
+<span class="eyebrow">Patients</span>
+<h3>Your next visit,<br>made simpler.</h3>
+<p>Find a doctor, book an available time, and manage your appointments in one place.</p>
+<a class="text-link" href="/patient">Patient portal <span>↗</span>
+</a>
+</article>
+<article>
+<span class="workspace-icon cream">▦</span>
+<span class="eyebrow">Reception</span>
+<h3>A calmer,<br>connected front desk.</h3>
+<p>Coordinate the doctor roster, patient requests, and the next step for your team.</p>
+<a class="text-link" href="/reception">Reception dashboard <span>↗</span>
+</a>
+</article>
+<article>
+<span class="workspace-icon blue">✳</span>
+<span class="eyebrow">Care team</span>
+<h3>Clear handoffs.<br>Thoughtful care.</h3>
+<p>Review assigned requests, accept a handoff, and keep the care team updated.</p>
+<a class="text-link" href="/nurse">Nurse workspace <span>↗</span>
+</a>
+</article>
+</div>
+</section>
+<section class="section care-feed" aria-labelledby="care-feed-title">
+  <div class="section-intro">
+    <h2 id="care-feed-title">From the first call to the next appointment.</h2>
+    <p>See how Swagat connects patient requests, reception, and the care team.</p>
+  </div>
+  <div class="care-feed-layout">
+    <ol class="care-feed-events">
+      <li data-feature="Appointments" data-icon="reservations"><strong>Appointments</strong><p>Find a doctor, choose an available time, and manage an existing visit.</p></li>
+      <li data-feature="Nurse triage" data-icon="nursing"><strong>Nurse triage</strong><p>Reception can assign a request to a nurse for follow-up.</p></li>
+      <li data-feature="Exotel phone calling" data-icon="calling"><strong>Exotel phone calling</strong><p>Patients can call from a regular phone without opening the portal when the phone service is configured.</p></li>
+      <li data-feature="Browser calling" data-icon="calls"><strong>Browser calling</strong><p>Patients can speak with the voice receptionist from the portal when the service is available.</p></li>
+      <li data-feature="WhatsApp updates" data-icon="chat"><strong>WhatsApp updates</strong><p>Configured notifications can deliver appointment updates through WhatsApp.</p></li>
+    </ol>
+    <aside class="care-feed-summary" aria-label="Feature walkthrough">
+      <div class="care-summary-heading">
+        <span class="care-summary-icon" data-feed-icon aria-hidden="true"></span>
+        <div><small data-feed-kicker>Patient access</small><h3 data-feed-title>Appointments</h3></div>
+      </div>
+      <dl class="care-feed-facts">
+        <div><dt>Patient action</dt><dd data-feed-start>Choose a department and a suitable appointment time.</dd></div>
+        <div><dt>Care team view</dt><dd data-feed-detail>Reception sees the request and keeps the visit moving.</dd></div>
+      </dl>
+    </aside>
+    <canvas class="care-feed-connector" aria-hidden="true"></canvas>
+  </div>
+</section>
+<section id="call-reception" class="section voice-section">
+<div class="section-intro">
+<span class="eyebrow">A familiar conversation</span>
+<h2>Sometimes, it starts<br>with a simple hello.</h2>
+<p>Use browser calling to ask about departments, doctor availability, and appointments, and get help finding your next step.</p>
+<a class="button button-light" href="/patient#browser-calling">Explore browser calling <span>↗</span>
+</a>
+</div>
+<div class="voice-card">
+<span class="pill">
+<span class="status-dot">
+</span> BROWSER VOICE RECEPTION</span>
+<div class="voice-orb" aria-hidden="true">✳</div>
+<h3>Hello. How can we help?</h3>
+<div class="waveform" aria-hidden="true">
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+</div>
+<p>One conversation. A clearer path.</p>
+<span class="tag cream">Patient portal</span>
+</div>
+</section>
+<section class="closing-section">
+<span class="eyebrow">A warmer welcome awaits</span>
+<h2>Less time navigating.<br>More room for care.</h2>
+<a class="button" href="#workspaces">Step into Swagat <span>↗</span>
+</a>
+</section>
+</main>
+<footer class="welcome-footer">
+<div class="footer-main">
+<div class="footer-brand-col">
+<a class="brand" href="/"><span class="footer-brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="butt"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg></span>swagat.</a>
+<p>A warmer welcome. A clearer next step.</p>
+<nav aria-label="Footer navigation">
+<a href="#features">Features</a>
+<a href="#workflow">How it works</a>
+<a href="#workspaces">Workspaces</a>
+<a href="/patient">Patient portal ↗</a>
+</nav>
+<span class="footer-preview-note"><span class="footer-preview-dot" aria-hidden="true"></span>Interactive channel preview</span>
+</div>
+<div class="footer-terminal-col">
+<section class="sw-terminal" aria-label="Interactive Swagat channel preview terminal">
+<div class="sw-chassis-header" aria-hidden="true">
+<span class="sw-chassis-id">SWG-01</span>
+<span class="sw-led" id="sw-status-led"></span>
+</div>
+<div class="sw-crt-bezel">
+<div class="sw-crt-screen" id="sw-crt-screen">
+<canvas class="sw-scope-canvas" id="sw-scope-canvas" aria-hidden="true"></canvas>
+<div class="sw-scanlines" aria-hidden="true"></div>
+<div class="sw-glass" aria-hidden="true"></div>
+<div class="sw-hud">
+<div class="sw-hud-top">
+<span id="sw-hud-node">PORTAL</span>
+<span id="sw-hud-code">CH-01</span>
+</div>
+<div class="sw-hud-mid">
+<div class="sw-metric-value"><span id="sw-hud-pct">64</span><span class="sw-metric-unit">%</span></div>
+<div class="sw-metric-status" id="sw-hud-status">ACTIVITY · READY / PREVIEW</div>
+</div>
+<div class="sw-hud-bottom">
+<div class="sw-stat">
+<span class="sw-stat-label" id="sw-stat-mode-label">RESPONSE</span>
+<span class="sw-stat-val"><span id="sw-hud-resp">16</span><span class="sw-stat-unit">MS</span></span>
+</div>
+<div class="sw-stat right">
+<span class="sw-stat-label">DRIFT</span>
+<span class="sw-stat-val"><span id="sw-hud-drift">0</span><span class="sw-stat-unit">%</span></span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sw-dial-section">
+<div class="sw-knob-well">
+<div class="sw-knob-shadow" aria-hidden="true"></div>
+<div class="sw-knob" id="sw-knob" role="slider" tabindex="0" aria-label="Channel Selector" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1" aria-valuetext="PORTAL">
+<div class="sw-knob-rotor" id="sw-knob-rotor"><span class="sw-knob-dot"></span></div>
+</div>
+</div>
+<span class="sw-dial-label">CHANNEL DIAL</span>
+</div>
+<div class="sw-mode-stack" role="group" aria-label="Preview view">
+<button class="sw-mode-btn is-active" type="button" data-mode="flow" aria-pressed="true">FLOW</button>
+<button class="sw-mode-btn" type="button" data-mode="queue" aria-pressed="false">QUEUE</button>
+<button class="sw-mode-btn" type="button" data-mode="sync" aria-pressed="false">SYNC</button>
+</div>
+</section>
+</div>
+</div>
+</footer>
+</body>
+</html>

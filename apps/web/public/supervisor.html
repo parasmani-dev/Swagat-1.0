@@ -3,15 +3,15 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Swagat fictional staff workspace. Staff acceptance is separate from telephone connection.">
     <title>Swagat supervisor queue</title>
     <link rel="stylesheet" href="/styles.css">
     <script type="module" src="/staff-queue.js"></script>
-  <link rel="stylesheet" href="/design-system.css"><script type="module" src="/workspace-shell.js"></script></head>
+  <link rel="stylesheet" href="/design-system.css?v=staff-polish"><script type="module" src="/workspace-shell.js?v=rail-152"></script></head>
   <body data-desk="staff">
     <main class="shell">
-      <header class="brand"><span class="mark">S</span><strong>Swagat</strong></header>
+      <header class="brand"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="butt" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg></span><strong>Swagat</strong></header>
       <section class="hero"><h1>Supervisor queue</h1><a href="/triage">Open triage desk</a></section>
-      <p class="notice">Fictional local staff workspace. Use the <a href="/hospital">hospital dashboard</a> to select either triage nurse. Acceptance is separate from telephone connection.</p>
       <button id="refresh" type="button">Refresh queue</button>
       <p id="queue-status" class="notice" role="status"></p>
       <div id="cases"></div>
