@@ -1,4 +1,4 @@
-import {mountPatientNotifications} from './patient-notifications.js';
+import {mountPatientNotifications} from './patient-notifications.js?v=status-fix';
 import { watchScheduleAvailability } from './schedule-availability-watch.js';
 
 const apiOrigin = window.SWAGAT_API_ORIGIN || '/patient-api';
