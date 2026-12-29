@@ -11,7 +11,7 @@ export async function mountPatientNotifications(api) {
   if(detailsPage)detailsPage.append(panel);
   else if(detailsSection)detailsSection.after(panel);
   else host.prepend(panel);
-  const form=panel.querySelector('form'),checkbox=form.elements.whatsapp,save=form.querySelector('[type=submit]'),message=form.querySelector('[role=status]');
+  const form=panel.querySelector('form'),checkbox=form.elements.whatsapp,save=form.querySelector('[type=submit]'),message=panel.querySelector('[role=status]');
   let preferences;
   async function load(){
     save.disabled=true;checkbox.disabled=true;message.textContent='Loading your preference…';
