@@ -3,6 +3,9 @@
 import asyncio
 import base64
 import json
+import logging
+import os
+from time import monotonic
 import re
 from datetime import date, datetime, timezone, timedelta
 from urllib.error import HTTPError
@@ -13,7 +16,7 @@ import io
 import wave
 
 import httpx
-from demo_booking import DemoBooking
+from demo_booking import DemoBooking, speak
 from visit_navigation import reports_current_chest_symptoms
 from pipecat.frames.frames import (
     InputAudioRawFrame, InputDTMFFrame, OutputAudioRawFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame,
@@ -48,8 +51,12 @@ SESSION = {
 }
 
 
-def lookup(port, name, args):
+def lookup(port, name, args, booking=None):
     def get(path, **query):
+        if booking and booking.account:
+            if path == "directory/doctors" and path in booking.directory:
+                return [d for d in booking.directory[path] if not query or d["departmentId"] == department]
+            return booking.request(path + ("?" + urlencode(query) if query else ""))
         url = f"http://127.0.0.1:{port}/v1/{path}?{urlencode(query)}"
         with urlopen(url, timeout=4) as response:
             return json.load(response)
@@ -498,9 +505,215 @@ def visit_proposal(booking, move_review, request=""):
             f"on {when(review['startsAt'])}. Your report is expected on {ready}. Say yes to book both or no to decline.")
 
 
-async def converse(client, key, port, history, booking=None, language="en-IN"):
+def account_session(booking, language):
+    """Expose only the current patient's consultation choices, never credentials or account IDs."""
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    instructions = SESSION["instructions"].replace(
+        "Ask for an explicit date for relative requests.",
+        "Resolve relative dates in India using today's date. Ask only if the intended day is ambiguous.",
+    ) + (
+        f" Today in India is {today}. Interpret intent in the caller's language ({language}), including "
+        "mixed languages, fragments, synonyms and follow-ups. Use the whole conversation. "
+        "For a consultation use directory and availability; resolve relative dates using today. "
+        "For scan or imaging questions and bookings use scan_visit, never consultation tools. "
+        "Use action status for questions and book for a request to schedule. Use previous answers "
+        "to resolve dates and times; avoid asking the caller to repeat. Do not promise a scan without an order. "
+        "When the caller chooses a slot, use propose_booking with its exact slot ID. "
+        "For cancellation or existing bookings, first use my_consultations, never availability. "
+        "Set cancel_single only if the caller explicitly wants to cancel their sole visit without further conditions. "
+        "For a cancellation request, if there is only one matching consultation, immediately use "
+        "propose_cancellation with its choice number. If several match, ask only what distinguishes "
+        "them. Remember answers across turns and use their choice number once unambiguous. "
+        "Never ask for a doctor, department, date or time already known. Never read IDs aloud. "
+        "The system reads back the exact appointment and handles confirmation. A proposal is not a change. "
+        "Never claim success without a confirmed result. Do not invent a registration or transfer. "
+        "If the caller asks for help, a person, a nurse, a supervisor, or describes urgency, "
+        "use request_staff in any language. Prioritize this over other tasks. "
+        "Do not escalate a routine question like help choosing a date unless they want a person."
+    )
+    if booking.directory:
+        # The public roster is stable for one call. Never cache slots or patient records.
+        roster = {d["departmentId"]: {"name": d["name"], "location": d.get("location"),
+                  "doctors": []} for d in booking.directory["directory/departments"]}
+        for doctor in booking.directory["directory/doctors"]:
+            if doctor["departmentId"] in roster:
+                roster[doctor["departmentId"]]["doctors"].append([doctor["doctorId"], doctor["name"]])
+        instructions += (" For roster and location questions use this public directory directly. "
+                         "Use the live availability tool for times. " + json.dumps(roster, ensure_ascii=False))
+    availability = {**SESSION["tools"][1], "parameters": {
+        **SESSION["tools"][1]["parameters"], "properties": {
+            **SESSION["tools"][1]["parameters"]["properties"],
+            "offer_times": {"type": "boolean", "description": "True only for a general request for the first three times for one doctor, with no time or other constraints."},
+        }}}
+    tools = [SESSION["tools"][0], availability, {
+        "type": "function", "name": "request_staff",
+        "description": "Ask reception for a human. Use urgent for time-sensitive help and emergency for immediate danger.",
+        "parameters": {"type": "object", "properties": {
+            "priority": {"type": "string", "enum": ["routine", "urgent", "emergency"]}},
+            "required": ["priority"]},
+    }, {
+        "type": "function", "name": "scan_visit",
+        "description": "Check this patient's scan order or propose a scan and linked doctor review. "
+                       "Only include filters the caller requested. A proposal needs separate confirmation.",
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["status", "book"]},
+            "date": {"type": "string", "description": "Optional scan date in India, YYYY-MM-DD"},
+            "time": {"type": "string", "description": "Optional scan time in India, HH:MM"},
+        }, "required": ["action"]},
+    }, {
+        "type": "function", "name": "my_consultations",
+        "description": "List the signed-in patient's confirmed consultations and their choice numbers.",
+        "parameters": {"type": "object", "properties": {
+            "cancel_single": {"type": "boolean", "description": "Propose cancellation immediately if exactly one confirmed visit exists and it is the requested visit."}}},
+    }, {
+        "type": "function", "name": "propose_cancellation",
+        "description": "Read back one confirmed consultation for cancellation, only when requested.",
+        "parameters": {"type": "object", "properties": {"choice": {"type": "integer"}},
+                       "required": ["choice"]},
+    }, {
+        "type": "function", "name": "propose_booking",
+        "description": "Read back one chosen available slot for confirmation.",
+        "parameters": {"type": "object", "properties": {"slotId": {"type": "string"}},
+                       "required": ["slotId"]},
+    }]
+    if booking.selected or booking.cancellation or booking.diagnostic:
+        instructions += (
+            f" The current pending readback is: {booking.prompt} Interpret the latest reply in context. "
+            "Call decide_proposal with confirm only for clear, unconditional agreement to this action. "
+            "Use decline for a rejection, unclear for uncertainty, and repeat for a request to hear it again. "
+            "For a different request, use decline before starting a new proposal. Never infer consent."
+        )
+        tools.append({
+            "type": "function", "name": "decide_proposal",
+            "description": "Classify the caller's response to the pending readback in any supported language.",
+            "parameters": {"type": "object", "properties": {
+                "decision": {"type": "string", "enum": ["confirm", "decline", "unclear", "repeat"]}},
+                "required": ["decision"]},
+        })
+    return {"instructions": instructions, "tools": tools, "parallel_tool_calls": False}
+
+
+def account_scan(booking, args):
+    booking.verify()
+    orders = booking.request("diagnostic-orders")
+    if not orders:
+        return "I found no scan order on your account. Please ask reception to check your order."
+    if len(orders) != 1:
+        return "There are several scan orders. Please contact reception to choose the right one."
+    order = orders[0]
+    if order.get("requiresStaffFollowUp") or order.get("reviewNeedsReschedule"):
+        return "Your scan or review needs staff follow-up. Please contact reception."
+
+    def when(slot):
+        start = datetime.fromisoformat(slot["startsAt"]).astimezone(timezone(timedelta(hours=5, minutes=30)))
+        return f"{start:%d %B %Y} at {spoken_time(start.strftime('%H:%M'))}"
+
+    if order.get("scan"):
+        if order["scan"]["status"] != "CONFIRMED":
+            return "This scan order needs a check by reception before it can be booked."
+        visits = {row["appointmentId"]: row for row in booking.request("appointments")}
+        scan = visits.get(order["scan"]["appointmentId"])
+        review = visits.get((order.get("review") or {}).get("appointmentId"))
+        reply = "Your scan is already confirmed"
+        if scan:
+            reply += " for " + when(scan["slot"])
+        if review and review["status"] == "CONFIRMED":
+            reply += ". Your doctor review is on " + when(review["slot"])
+        return reply + " India time." if scan or review else reply + "."
+    if args.get("action") != "book":
+        return "You have a scan order awaiting booking. Would you like to schedule it?"
+    path = "diagnostic-orders/" + order["orderId"]
+    options = booking.request(path + "/visit-options")
+    day, clock = args.get("date"), args.get("time")
+    choices = [row for row in options
+               if (not day or row["scan"]["startsAt"][:10] == day)
+               and (not clock or row["scan"]["startsAt"][11:16] == clock)]
+    if not choices:
+        return "I found no matching scan and review times. Would you like to try another date?"
+    choice = choices[0]
+    scan, review = choice["scan"], choice["review"]
+    body = {"scanSlotId": scan["slotId"], "reviewSlotId": review["slotId"],
+            "expectedReadyAt": choice["expectedReadyAt"], "confirmedByPatient": True}
+    booking.diagnostic = (path + "/book", body, "Your scan and doctor review are booked.")
+    booking.prompt = (f"I can book your scan on {when(scan)} and your doctor review on "
+                      f"{when(review)}, India time. Shall I book both?")
+    return booking.prompt
+
+
+def account_consultations(booking):
+    booking.verify()
+    rows = booking.request("appointments")
+    booking.cancel_choices = sorted(
+        (row for row in rows if row["status"] == "CONFIRMED" and row.get("kind") == "CONSULTATION"
+         and row["patientId"] == booking.caller_patient_id),
+        key=lambda row: row["slot"]["startsAt"],
+    )
+    if not booking.cancel_choices:
+        return []
+    doctors = {d["doctorId"]: d for d in booking.request("directory/doctors")}
+    departments = {d["departmentId"]: d["name"] for d in booking.request("directory/departments")}
+    choices = []
+    for number, row in enumerate(booking.cancel_choices, 1):
+        doctor = doctors[row["slot"]["doctorId"]]
+        choices.append({"choice": number, "doctor": doctor["name"],
+                        "department": departments[doctor["departmentId"]],
+                        "startsAt": row["slot"]["startsAt"]})
+    return choices
+
+
+def account_cancellation(booking, choice):
+    if type(choice) is not int or not 1 <= choice <= len(booking.cancel_choices):
+        return "Please check the confirmed appointments again before choosing one."
+    row = booking.cancel_choices[choice - 1]
+    doctor = next(d for d in booking.request("directory/doctors") if d["doctorId"] == row["slot"]["doctorId"])
+    start = datetime.fromisoformat(row["slot"]["startsAt"])
+    booking.cancellation = row
+    booking.prompt = (f"Would you like to cancel your appointment with {doctor['name']} on "
+                      f"{start:%d %B %Y} at {spoken_time(start.strftime('%H:%M'))} India time?")
+    return booking.prompt
+
+
+def explicit_consent(transcript, booking):
+    # A model classification alone cannot authorize a booking or cancellation.
+    text = re.sub(r"[,.!?।]+", " ", transcript.casefold())
+    text = " ".join(text.split())
+    if booking.cancellation:
+        if text in ("yes cancel it", "yes please cancel", "हाँ रद्द कर दो"):
+            return True
+    elif text in ("yes book it", "yes please book it", "yes book it please", "हाँ बुक कर दो", "हां बुक कर दो"):
+        return True
+    return bool(re.fullmatch(
+        r"yes(?: please| confirm| go ahead)?|confirm|go ahead|please confirm|"
+        r"हाँ|हां|जी हाँ|जी हां|हाँ जी|हां जी|"
+        r"haan(?: ji| kar do)?|ha ji", text,
+    ))
+
+
+def account_decision(booking, decision):
+    if not (booking.selected or booking.cancellation or booking.diagnostic):
+        return "There is no pending change to confirm."
+    if decision == "repeat":
+        return booking.prompt
+    if decision not in ("confirm", "decline"):
+        return "I have not made any changes. " + booking.prompt
+    if decision == "decline":
+        reply = "Your appointment is still confirmed." if booking.cancellation else "No changes were made."
+    else:
+        reply = booking.confirm()
+    booking.selected = booking.cancellation = booking.diagnostic = None
+    booking.cancel_choices = []
+    booking.offered = []
+    booking.finished = False
+    booking.prompt = ""
+    return reply
+
+
+async def converse(client, key, port, history, booking=None, language="en-IN", request_help=None):
     session = SESSION
-    if booking:
+    account = booking and booking.account
+    if account:
+        session = account_session(booking, language)
+    elif booking:
         session = {**SESSION, "instructions": SESSION["instructions"] +
             " Help the caller book a consultation. Ask for the department and date, then check availability. "
             " For cancellation, resolve the doctor's ID using directory and ask for the exact time if missing. "
@@ -523,10 +736,12 @@ async def converse(client, key, port, history, booking=None, language="en-IN"):
                 }, "required": ["doctorId", "time"]},
             }]}
     transcript = history[-1]["content"]
+    model = os.getenv("SWAGAT_OPENAI_MODEL", "gpt-6-luna") if account else "gpt-4.1-mini"
     for _ in range(6):
         response = await client.post("https://api.openai.com/v1/responses",
             headers={"Authorization": "Bearer " + key},
-            json={**session, "model": "gpt-4.1-mini", "store": False, "input": history})
+            json={**session, "model": model, "store": False, "input": history,
+                  **({"reasoning": {"effort": "none"}} if model == "gpt-6-luna" else {})})
         response.raise_for_status()
         items = response.json()["output"]
         history.extend(items)
@@ -536,6 +751,53 @@ async def converse(client, key, port, history, booking=None, language="en-IN"):
                             for part in item["content"] if part["type"] == "output_text")
         for call in calls:
             args = json.loads(call["arguments"])
+            if account and call["name"] == "request_staff":
+                priority = args.get("priority")
+                if priority not in ("routine", "urgent", "emergency"):
+                    raise ValueError("Unknown staff request priority.")
+                booking.selected = booking.cancellation = booking.diagnostic = None
+                booking.prompt = ""
+                sent = bool(request_help and await request_help(priority))
+                reply = ("I notified reception. Please stay on the line while we connect you to a nurse."
+                         if sent else "I could not reach reception. Please contact the hospital directly.")
+                if priority == "emergency":
+                    reply = "If someone is in immediate danger, call one one two now. Do not wait for a nurse. " + (
+                        "I alerted reception." if sent else "I could not reach reception.")
+                history.append({"type": "function_call_output", "call_id": call["call_id"], "output": reply})
+                history.append({"role": "assistant", "content": reply})
+                return reply
+            if account and call["name"] == "my_consultations":
+                choices = await asyncio.to_thread(account_consultations, booking)
+                history.append({"type": "function_call_output", "call_id": call["call_id"],
+                                "output": json.dumps(choices)})
+                if (args.get("cancel_single") is True and len(choices) == 1 and language == "en-IN"
+                        and not (booking.selected or booking.cancellation or booking.diagnostic)):
+                    reply = await asyncio.to_thread(account_cancellation, booking, 1)
+                    history.append({"role": "assistant", "content": reply})
+                    return reply
+                continue
+            if account and call["name"] in ("scan_visit", "propose_booking", "propose_cancellation", "decide_proposal"):
+                if len(calls) != 1:
+                    raise ValueError("Expected one operation.")
+                if call["name"] == "decide_proposal" and not any(t["name"] == "decide_proposal" for t in session["tools"]):
+                    reply = "There is no pending change to confirm."
+                elif call["name"] == "decide_proposal":
+                    decision = args.get("decision")
+                    if decision == "confirm" and not explicit_consent(transcript, booking):
+                        decision = "unclear"
+                    reply = await asyncio.to_thread(account_decision, booking, decision)
+                elif booking.selected or booking.cancellation or booking.diagnostic:
+                    reply = "Please finish the pending request first. " + booking.prompt
+                elif call["name"] == "scan_visit":
+                    reply = await asyncio.to_thread(account_scan, booking, args)
+                elif call["name"] == "propose_cancellation":
+                    reply = await asyncio.to_thread(account_cancellation, booking, args.get("choice"))
+                else:
+                    reply = await asyncio.to_thread(propose, booking, args["slotId"])
+                    booking.prompt = reply
+                history.append({"type": "function_call_output", "call_id": call["call_id"], "output": reply})
+                history.append({"role": "assistant", "content": reply})
+                return reply
             if booking and call["name"] in ("propose_booking", "propose_cancellation") and len(calls) == 1:
                 if call["name"] == "propose_cancellation":
                     reply = await asyncio.to_thread(propose_cancellation, booking, args, transcript)
@@ -543,24 +805,69 @@ async def converse(client, key, port, history, booking=None, language="en-IN"):
                     reply = await asyncio.to_thread(propose, booking, args["slotId"])
                 history.append({"type": "function_call_output", "call_id": call["call_id"], "output": reply})
                 return reply
-            result = await asyncio.to_thread(lookup, port, call["name"], args)
+            result = await asyncio.to_thread(lookup, port, call["name"], args, booking)
             history.append({"type": "function_call_output", "call_id": call["call_id"],
                             "output": json.dumps(result)})
-            if call["name"] == "availability" and isinstance(result, dict) and result.get("availableDates"):
+            if not account and call["name"] == "availability" and isinstance(result, dict) and result.get("availableDates"):
                 first = date.fromisoformat(result["availableDates"][0])
                 return f"No openings on that date. The first available date is {first:%d %B %Y}. Would that work?"
             if (language == "en-IN" and call["name"] == "availability" and len(calls) == 1
-                    and isinstance(result, list) and len(result) == 1):
+                    and isinstance(result, list) and len(result) == 1
+                    and (not account or (args.get("doctorId") and args.get("offer_times") is True))):
                 if booking:
                     booking.offered = result[0]["times"][:3]
                 reply = speak_times(result[0])
+                if account:
+                    day = date.fromisoformat(args["date"])
+                    reply = f"On {day:%d %B}, " + reply
                 history.append({"role": "assistant", "content": reply})
                 return reply
     return "Please contact reception for assistance."
 
 
+BOOKING_OPENERS = {
+    "en-IN": (
+        r"(?:can you |could you |please )?(?:help me (?:to )?)?(?:book|schedule) (?:a |an |my )?(?:doctor(?:['’]s)? )?appointment"
+        r"|(?:i (?:want|need|would like) to|i['’]d like to) (?:book|schedule) (?:an? |my )?(?:doctor(?:['’]s)? )?appointment",
+        "Of course. Which doctor or department would you like, and what day works for you?",
+    ),
+    "hi-IN": (
+        r"(?:क्या आप )?मुझे डॉक्टर से मिलने का समय लेने में मदद कर सकते हैं"
+        r"|मुझे डॉक्टर से मिलने का समय चाहिए|मुझे डॉक्टर से मिलना है|मुझे डॉक्टर से मिलने का समय लेना है",
+        "ज़रूर। आप किस डॉक्टर या विभाग में जाना चाहते हैं, और किस दिन?",
+    ),
+    "hinglish": (
+        r"मुझे (?:डॉक्टर का )?अपॉइंटमेंट बुक करना है(?: क्या आप हेल्प कर सकते हैं)?"
+        r"|(?:mujhe )?(?:doctor ka )?appointment book karna hai",
+        "ज़रूर। किस डॉक्टर या डिपार्टमेंट के लिए अपॉइंटमेंट चाहिए, और किस दिन?",
+    ),
+}
+
+
+def booking_opener(transcript):
+    # Match only a complete, generic opening. Details and corrections stay with the model.
+    text = re.sub(r"[,।?!]+", " ", transcript.casefold()).strip(" .")
+    text = re.sub(r"^(?:hi|hello|हेलो|नमस्ते)\s+", "", text)
+    text = re.sub(r"^i was wondering\s+", "", text)
+    text = " ".join(text.split())
+    for name, (pattern, _) in BOOKING_OPENERS.items():
+        if re.fullmatch(pattern, text):
+            return name
+    return None
+
+
+async def prepare_openers(client, sarvam):
+    prompts = {}
+    for name, (_, text) in BOOKING_OPENERS.items():
+        try:
+            prompts[name] = await synthesize(client, sarvam, text, "en-IN" if name == "en-IN" else "hi-IN")
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, wave.Error, EOFError):
+            logging.getLogger("uvicorn.error").warning("Could not prepare %s booking prompt", name)
+    return prompts
+
+
 async def turn(client, sarvam, key, port, history, pcm, booking=None, request_help=None, pin_mode=False,
-               emergency=None, keypad=None):
+               emergency=None, keypad=None, stream_reply=None, openers=None, preparing=None):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as audio:
         audio.setparams((1, 2, RATE, 0, "NONE", ""))
@@ -572,6 +879,8 @@ async def turn(client, sarvam, key, port, history, pcm, booking=None, request_he
     response.raise_for_status()
     transcript = response.json()["transcript"].strip()
     if not transcript:
+        if booking and booking.account:
+            return await synthesize(client, sarvam, "Please say that again.")
         return b""
     command = transcript.lower().strip(" .!?")
     if reports_current_chest_symptoms(transcript):
@@ -592,6 +901,10 @@ async def turn(client, sarvam, key, port, history, pcm, booking=None, request_he
             keypad.closed = True
         if booking:
             booking.selected = booking.cancellation = booking.diagnostic = None
+        if booking and booking.account:
+            sent = bool(request_help and await request_help("emergency"))
+            notice = "I alerted reception." if sent else "I could not reach reception."
+            return await synthesize(client, sarvam, "If someone is in immediate danger, call one one two now. Do not wait for a nurse. " + notice)
         if emergency:
             await emergency()
         return await synthesize(client, sarvam, "If someone is in immediate danger, call one one two now. Do not wait for a nurse.")
@@ -605,6 +918,20 @@ async def turn(client, sarvam, key, port, history, pcm, booking=None, request_he
         if keypad.patient_id:
             return await synthesize(client, sarvam, "Please use your keypad to enter your six digit PIN followed by hash.")
     history.append({"role": "user", "content": transcript})
+    if booking and booking.account:
+        language = response.json().get("language_code") or "en-IN"
+        if (openers and len(history) == 1 and not
+                (booking.selected or booking.cancellation or booking.diagnostic or booking.prompt)):
+            name = booking_opener(transcript)
+            if name in openers:
+                history.append({"role": "assistant", "content": BOOKING_OPENERS[name][1]})
+                return openers[name]
+        if preparing:
+            await asyncio.shield(preparing)
+        reply = await converse(client, key, port, history, booking, language, request_help)
+        if stream_reply:
+            return await stream_reply(reply or "Please ask that again.", language)
+        return await synthesize(client, sarvam, reply or "Please ask that again.", language)
     if pin_mode and not booking and re.search(r"\b(?:forgot|forgotten|lost|recover|reset)\b", command):
         if request_help and await request_help("patient access recovery"):
             reply = "I have requested staff assistance. Please stay on the line."
@@ -669,6 +996,46 @@ async def turn(client, sarvam, key, port, history, pcm, booking=None, request_he
     return await synthesize(client, sarvam, reply, response.json().get("language_code") or "en-IN")
 
 
+async def stream_speech(client, sarvam, reply, language, push_audio):
+    """Buffer the start of the reply so irregular provider chunks do not interrupt playback."""
+    block_size = RATE * 2 // 10
+    low_latency = os.getenv("SWAGAT_LOW_LATENCY") == "1"
+    first_chunk = None
+    buffered = bytearray()
+    sent = False
+    try:
+        async with client.stream("POST", "https://api.sarvam.ai/text-to-speech/stream",
+                headers={"api-subscription-key": sarvam},
+                json={"text": reply, "model": "bulbul:v3", "speaker": "shubh",
+                      "target_language_code": language, "speech_sample_rate": RATE,
+                      "output_audio_codec": "linear16"}) as response:
+            response.raise_for_status()
+            if not response.headers.get("content-type", "").startswith("audio/pcm"):
+                raise ValueError("Unexpected speech stream format")
+            async for chunk in response.aiter_bytes():
+                if first_chunk is None:
+                    first_chunk = monotonic()
+                buffered.extend(chunk)
+                size = len(buffered) // block_size * block_size
+                # Only shorten the initial buffer when audio is arriving faster than playback.
+                fast_start = low_latency and size >= 3 * block_size and monotonic() - first_chunk < 0.15
+                if size and (sent or fast_start or size >= 6 * block_size):
+                    await push_audio(bytes(buffered[:size]))
+                    del buffered[:size]
+                    sent = True
+            if buffered:
+                await push_audio(bytes(buffered) + bytes(-len(buffered) % block_size))
+                sent = True
+    except (httpx.HTTPError, ValueError) as error:
+        if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 402:
+            raise
+        if sent:
+            raise
+    if not sent:
+        return await synthesize(client, sarvam, reply, language)
+    return b""
+
+
 async def synthesize(client, sarvam, reply, language="en-IN"):
     response = await client.post("https://api.sarvam.ai/text-to-speech", headers={"api-subscription-key": sarvam},
         json={"text": reply, "model": "bulbul:v3", "speaker": "shubh",
@@ -683,12 +1050,12 @@ async def synthesize(client, sarvam, reply, language="en-IN"):
 
 class VoiceDirectory(FrameProcessor):
     def __init__(self, key, sarvam, port, demo_booking=False, request_help=None, patient_id=None, keypad=None,
-                 emergency=None):
+                 emergency=None, account=None, openers=None):
         super().__init__()
         self.key = key
         self.sarvam = sarvam
         self.port = port
-        self.booking = DemoBooking(port, patient_id) if demo_booking and keypad is None else None
+        self.booking = DemoBooking(port, patient_id, account=account) if demo_booking and keypad is None else None
         self.request_help = request_help
         self.keypad = keypad
         self.emergency = emergency
@@ -697,9 +1064,26 @@ class VoiceDirectory(FrameProcessor):
         self.audio = bytearray()
         self.speaking = False
         self.pending = None
+        self.preparing = None
+        self.openers = openers
+        self.voice_unavailable = False
+        self.finish_call = None
+        self.client = httpx.AsyncClient(timeout=12, trust_env=False)
+
+    async def prepare_account(self):
+        try:
+            paths = ("directory/doctors", "directory/departments")
+            rows = await asyncio.gather(*(asyncio.to_thread(self.booking.request, path) for path in paths))
+            self.booking.directory = dict(zip(paths, rows))
+        except (OSError, ValueError, KeyError, TypeError):
+            # Fall back to the normal live directory lookup.
+            return
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
+        if self.voice_unavailable and isinstance(frame, (
+                InputAudioRawFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame)):
+            return
         if self.urgent and isinstance(frame, (InputAudioRawFrame, InputDTMFFrame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame)):
             return
         if isinstance(frame, InputDTMFFrame) and self.keypad:
@@ -742,25 +1126,58 @@ class VoiceDirectory(FrameProcessor):
 
     async def prompt(self, text):
         try:
-            async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
-                audio = await synthesize(client, self.sarvam, text)
+            audio = await synthesize(self.client, self.sarvam, text)
             await self.push_frame(OutputAudioRawFrame(audio, RATE, 1))
         except (httpx.HTTPError, ValueError, KeyError, IndexError, wave.Error, EOFError):
             await self.push_error("Voice service unavailable", fatal=True)
 
     async def answer(self, pcm):
         history = self.history.copy()
+        started = monotonic()
+        first_audio = True
+        account = self.booking and self.booking.account
+
+        async def push_audio(data):
+            nonlocal first_audio
+            if first_audio and account:
+                logging.getLogger("uvicorn.error").info("Account first audio in %.0f ms", (monotonic() - started) * 1000)
+                first_audio = False
+            await self.push_frame(OutputAudioRawFrame(data, RATE, 1))
+
+        async def stream_reply(reply, language):
+            return await stream_speech(self.client, self.sarvam, reply, language, push_audio)
+
         async def urgent():
             self.urgent = True
+
         try:
-            async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
-                audio = await turn(client, self.sarvam, self.key, self.port, history, pcm,
-                                   self.booking, self.request_help, self.keypad is not None, urgent, self.keypad)
+            options = dict(stream_reply=stream_reply, openers=self.openers, preparing=self.preparing) if account else {}
+            audio = await turn(self.client, self.sarvam, self.key, self.port, history, pcm,
+                               self.booking, self.request_help, self.keypad is not None, urgent, self.keypad,
+                               **options)
             self.history = history
             if audio:
-                await self.push_frame(OutputAudioRawFrame(audio, RATE, 1))
-        except (OSError, httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, StopIteration, wave.Error, EOFError):
-            if not self.urgent or not self.emergency:
+                await push_audio(audio)
+        except (OSError, httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, StopIteration, wave.Error, EOFError) as error:
+            if account:
+                status = getattr(error, "code", None)
+                if isinstance(error, httpx.HTTPStatusError):
+                    status = error.response.status_code
+                service = error.request.url.host if isinstance(error, httpx.HTTPStatusError) else "portal"
+                logging.getLogger("uvicorn.error").warning("Account turn failed: %s %s %s", service, type(error).__name__, status)
+                if status == 402 and service == "api.sarvam.ai":
+                    self.voice_unavailable = True
+                    message = "The voice service is temporarily unavailable. Please contact reception for help."
+                    audio = await asyncio.to_thread(speak, message)
+                    await push_audio(audio + bytes(RATE))
+                    if self.finish_call:
+                        await self.finish_call()
+                    return
+                message = "I could not complete that request. Please check your appointments before trying again."
+                if isinstance(error, HTTPError) and status == 429:
+                    message = "The portal is temporarily limiting requests. Please try again later."
+                await push_audio(await asyncio.to_thread(speak, message))
+            elif not self.urgent or not self.emergency:
                 await self.push_error("Voice service unavailable", fatal=True)
         finally:
             if self.urgent and self.emergency:
@@ -769,4 +1186,7 @@ class VoiceDirectory(FrameProcessor):
     async def cleanup(self):
         if self.pending:
             await self.cancel_task(self.pending)
+        if self.preparing and not self.preparing.done():
+            await self.cancel_task(self.preparing)
+        await self.client.aclose()
         await super().cleanup()

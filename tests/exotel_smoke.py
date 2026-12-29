@@ -600,6 +600,272 @@ class ExotelSmoke(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken_time("14:30"), "two thirty in the afternoon")
         self.assertNotIn("slot-", sentence)
 
+    async def test_account_staff_request(self):
+        import httpx
+        from realtime_directory import converse
+
+        booking = phone.DemoBooking(4100, "100001", account=phone.AccountBooking("https://example.test", "test"))
+        booking.selected = "unconfirmed-slot"
+        events = []
+
+        async def notify(priority):
+            events.append(priority)
+            return True
+
+        def model(request):
+            body = json.loads(request.content)
+            self.assertIn("request_staff", [tool["name"] for tool in body["tools"]])
+            return httpx.Response(200, json={"output": [{"type": "function_call", "name": "request_staff",
+                "call_id": "staff", "arguments": '{"priority":"urgent"}'}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as client:
+            history = [{"role": "user", "content": "I need someone to help me right away."}]
+            reply = await converse(client, "test", 4100, history, booking, request_help=notify)
+            self.assertEqual(events, ["urgent"])
+            self.assertIsNone(booking.selected)
+            self.assertIn("notified reception", reply)
+            reply = await converse(client, "test", 4100, history[:1], booking)
+            self.assertIn("could not reach reception", reply)
+
+    def test_account_scan_confirmation(self):
+        from realtime_directory import account_scan, account_decision
+
+        booking = phone.DemoBooking(4100, "100001", account=phone.AccountBooking("https://example.test", "test"))
+        booking.verify = lambda: None
+        order = {"orderId": "order-1", "scan": None}
+        option = {"scan": {"slotId": "scan-1", "startsAt": "2030-01-15T09:00:00+05:30"},
+                  "review": {"slotId": "review-1", "startsAt": "2030-01-15T12:00:00+05:30"},
+                  "expectedReadyAt": "2030-01-15T11:30:00+05:30"}
+        writes = []
+
+        def request(path, body=None):
+            if body:
+                writes.append((path, body))
+                return {"scan": {"status": "CONFIRMED"}, "review": {"status": "CONFIRMED"}}
+            return {"diagnostic-orders": [order], "diagnostic-orders/order-1/visit-options": [option],
+                    "appointments": []}[path]
+
+        booking.request = request
+        args = {"action": "book", "date": "2030-01-15", "time": "09:00"}
+        self.assertIn("Shall I book both?", account_scan(booking, args))
+        account_decision(booking, "decline")
+        self.assertFalse(writes)
+        account_scan(booking, args)
+        self.assertIn("booked", account_decision(booking, "confirm"))
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][0], "diagnostic-orders/order-1/book")
+        self.assertEqual(writes[0][1]["reviewSlotId"], "review-1")
+        self.assertEqual(writes[0][1]["scanSlotId"], "scan-1")
+        order["scan"] = {"appointmentId": "scan-appointment", "status": "CONFIRMED"}
+        self.assertIn("already confirmed", account_scan(booking, args))
+        self.assertIsNone(booking.diagnostic)
+
+    async def test_stream_buffers_partial_audio(self):
+        import httpx
+        from realtime_directory import stream_speech
+
+        class Chunks(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"a" * 1701
+                yield b"b" * 3099
+                yield b"b" * 4801
+                yield b"c" * 2001
+
+        def response(request):
+            return httpx.Response(200, headers={"content-type": "audio/pcm"}, stream=Chunks())
+
+        self.enterContext(patch.dict(os.environ, {"SWAGAT_LOW_LATENCY": "0"}))
+        packets = []
+
+        async def push(data):
+            packets.append(data)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+            await stream_speech(client, "test", "Welcome", "en-IN", push)
+            original = b"".join(packets)
+            self.assertEqual(len(packets[0]), 9600)
+            packets.clear()
+            with patch.dict(os.environ, {"SWAGAT_LOW_LATENCY": "1"}):
+                await stream_speech(client, "test", "Welcome", "en-IN", push)
+            self.assertEqual(len(packets[0]), 4800)
+            self.assertEqual(b"".join(packets), original)
+        self.assertEqual(b"".join(packets), b"a" * 1701 + b"b" * 7900 + b"c" * 2001 + bytes(1198))
+
+    async def test_account_cancellation_across_turns(self):
+        import httpx
+        from realtime_directory import converse
+
+        booking = phone.DemoBooking(4100, "100001", account=phone.AccountBooking("https://example.test", "test"))
+        rows = [
+            {"appointmentId": f"visit-{day}", "patientId": "100001", "kind": "CONSULTATION",
+             "status": "CONFIRMED", "slotId": f"slot-{day}",
+             "slot": {"doctorId": "DOC-001", "startsAt": f"2030-01-{day}T09:00:00+05:30"}}
+            for day in (15, 16)
+        ]
+        writes = []
+
+        def request(path, body=None):
+            if body:
+                writes.append((path, body))
+                return {"status": "CANCELLED", "appointmentId": "visit-16"}
+            return {"appointments": rows,
+                    "directory/doctors": [{"doctorId": "DOC-001", "name": "Dr. Sharma", "departmentId": "general"}],
+                    "directory/departments": [{"departmentId": "general", "name": "General Medicine"}]}[path]
+
+        booking.request = request
+        booking.verify = lambda: None
+        history = []
+        decisions = iter([("my_consultations", {}), ("propose_cancellation", {"choice": 2}),
+                          ("decide_proposal", {"decision": "unclear"}), ("decide_proposal", {"decision": "confirm"})])
+
+        def model(request):
+            body = json.loads(request.content)
+            if body["input"][-1].get("type") == "function_call_output":
+                choices = json.loads(body["input"][-1]["output"])
+                self.assertEqual(len(choices), 2)
+                self.assertNotIn("patientId", choices[0])
+                return httpx.Response(200, json={"output": [{"type": "message", "content": [
+                    {"type": "output_text", "text": "Which date?"}]}]})
+            name, args = next(decisions)
+            self.assertIn(name, [tool["name"] for tool in body["tools"]])
+            return httpx.Response(200, json={"output": [{"type": "function_call", "name": name,
+                "call_id": str(len(body["input"])), "arguments": json.dumps(args)}]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as client:
+            async def say(text):
+                history.append({"role": "user", "content": text})
+                return await converse(client, "test", 4100, history, booking)
+
+            self.assertEqual(await say("I can't make my visit with Dr. Sharma. Can you take it off my schedule?"),
+                             "Which date?")
+            self.assertIn("16 January", await say("The one on the sixteenth."))
+            await say("I'm not sure yet.")
+            self.assertFalse(writes)
+            self.assertIn("cancelled", await say("Yes, cancel it."))
+            self.assertEqual(len(writes), 1)
+            self.assertEqual(writes[0][0], "appointments/visit-16/cancel")
+            self.assertEqual(writes[0][1]["expectedSlotId"], "slot-16")
+
+    async def test_account_booking_requires_consent_and_matching_patient(self):
+        import httpx
+        from realtime_directory import converse
+
+        account = phone.AccountBooking("https://example.test", "demo-password")
+        booking = phone.DemoBooking(4100, "100001", account=account)
+        self.assertNotIn(account.password, repr(account))
+        writes = []
+        slot = {"slotId": "slot-1", "doctorId": "DOC-001", "startsAt": "2030-01-15T09:00:00+05:30"}
+        public = {
+            "slots": [slot],
+            "directory/doctors": [{"doctorId": "DOC-001", "departmentId": "general", "name": "Dr. Sharma"}],
+            "directory/departments": [{"departmentId": "general", "name": "General Medicine"}],
+        }
+
+        def send(url, body):
+            if url.endswith("/auth/login"):
+                self.assertEqual(body, {"role": "patient", "patientId": "100001", "password": account.password})
+                booking.cookies = {"session": "demo"}
+                return {"user": {"role": "patient", "patientId": "100001"}, "csrfToken": "demo-csrf"}
+            if url.endswith("/appointments"):
+                self.assertEqual(booking.headers["X-CSRF-Token"], "demo-csrf")
+                self.assertTrue(booking.headers["Idempotency-Key"])
+                writes.append(body)
+                return {"status": "CONFIRMED", "slotId": "slot-1", "patientId": "100001"}
+            return public[url.removeprefix(account.origin + "/patient-api/")]
+
+        booking.send = send
+        actions = iter([("propose_booking", {"slotId": "slot-1"}),
+                        ("decide_proposal", {"decision": "confirm"}),
+                        ("decide_proposal", {"decision": "confirm"})])
+
+        def model(request):
+            name, args = next(actions)
+            self.assertNotIn(account.password, request.content.decode())
+            return httpx.Response(200, json={"output": [{"type": "function_call", "name": name,
+                "call_id": "demo", "arguments": json.dumps(args)}]})
+
+        history = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(model)) as client:
+            async def say(text):
+                history.append({"role": "user", "content": text})
+                return await converse(client, "test", 4100, history, booking)
+
+            self.assertIn("Dr. Sharma", await say("I'd like the nine o'clock slot."))
+            self.assertIn("not made", await say("Yes, but change it to tomorrow."))
+            self.assertEqual(writes, [])
+            self.assertIn("booked", await say("Yes, book it."))
+            self.assertEqual(writes, [{"slotId": "slot-1", "confirmedByPatient": True}])
+            self.assertIsNone(booking.selected)
+
+    async def test_account_low_latency_openers(self):
+        import httpx
+        from realtime_directory import booking_opener, turn
+
+        booking = phone.DemoBooking(4100, "100001", account=phone.AccountBooking("https://example.test", "test"))
+        openers = {"en-IN": GREETING, "hi-IN": FALLBACK, "hinglish": bytes(1600)}
+        for text, name in [("I want to book an appointment.", "en-IN"), ("मुझे डॉक्टर से मिलना है।", "hi-IN"),
+                           ("मुझे डॉक्टर का अपॉइंटमेंट बुक करना है।", "hinglish")]:
+            def response(request):
+                self.assertEqual(request.url.path, "/speech-to-text")
+                return httpx.Response(200, json={"transcript": text})
+            history = []
+            async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+                audio = await turn(client, "test", "test", 4100, history, GREETING, booking, openers=openers)
+                self.assertEqual(audio, openers[name])
+                self.assertEqual([item["role"] for item in history], ["user", "assistant"])
+        for text in ("Book an appointment for Friday", "I need a nurse", "मुझे डॉक्टर से मिलना है कल"):
+            self.assertIsNone(booking_opener(text))
+
+    async def test_voice_quota_ends_call_once(self):
+        import httpx
+        from unittest.mock import AsyncMock
+        from pipecat.frames.frames import VADUserStartedSpeakingFrame
+        from pipecat.processors.frame_processor import FrameDirection
+
+        account = phone.AccountBooking("https://example.test", "test")
+        agent = phone.VoiceDirectory("test", "test", 4100, True, patient_id="100001", account=account)
+        self.addAsyncCleanup(agent.client.aclose)
+        agent.finish_call = AsyncMock()
+        agent.push_frame = AsyncMock()
+        request = httpx.Request("POST", "https://api.sarvam.ai/speech-to-text")
+        failure = httpx.HTTPStatusError("quota", request=request, response=httpx.Response(402, request=request))
+        with patch("realtime_directory.turn", side_effect=failure), patch("realtime_directory.speak", return_value=GREETING) as speak:
+            await agent.answer(GREETING)
+            await agent.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            self.assertFalse(agent.speaking)
+            self.assertIn("voice service", speak.call_args.args[0])
+            agent.push_frame.assert_awaited_once()
+            agent.finish_call.assert_awaited_once()
+
+    async def test_account_hold_until_nurse_accepts(self):
+        from unittest.mock import Mock
+
+        portal = Mock(spec=phone.PhoneHandoff)
+        portal.origin = "https://example.test"
+        portal.create_case.return_value = "case-1"
+        portal.accepted.return_value = False
+
+        async def ask(agent):
+            self.assertTrue(await agent.request_help("routine"))
+
+        with patch.object(phone.VoiceDirectory, "prepare_account", ask):
+            await self.start(voice_keys=("test", "test"), demo_booking=True,
+                             demo_callers=phone.caller_mapping("9000000001=100001"),
+                             account_booking=phone.AccountBooking(portal.origin, "test"),
+                             phone_handoff=portal, hold_message=FALLBACK, hold_music=GREETING)
+            async with connect("ws://" + self.origin + ROUTE) as ws:
+                await self.begin(ws, "demo")
+                self.assertEqual(await self.media(ws, "demo"), GREETING)
+                self.assertEqual((await self.get(ROUTE + "/handoff?CallSid=demo"))[0], 302)
+                hold = json.loads(await asyncio.wait_for(ws.recv(), 8))
+                self.assertEqual(base64.b64decode(hold["media"]["payload"]), GREETING)
+                self.assertEqual(await self.media(ws, "demo"), FALLBACK)
+                portal.accepted.return_value = True
+                await asyncio.wait_for(ws.wait_closed(), 5)
+            self.assertEqual((await self.get(ROUTE + "/handoff?CallSid=demo"))[0], 200)
+            await self.get(ROUTE + "/transfer-result?CallSid=demo&DialCallStatus=no-answer")
+            portal.missed.assert_called_once_with("demo")
+
     async def test_sarvam_directory(self):
         import httpx
         import io
