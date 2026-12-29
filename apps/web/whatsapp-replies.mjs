@@ -1,7 +1,7 @@
 import { createMetaWebhookHandler } from './meta-webhook.mjs';
 import { createMetaWhatsAppSender } from './meta-whatsapp.mjs';
 
-export function createWhatsAppReplies({ verifyToken, appSecret, accessToken, phoneNumberId, apiVersion, portalUrl, sender } = {}) {
+export function createWhatsAppReplies({ verifyToken, appSecret, accessToken, phoneNumberId, apiVersion, portalUrl, sender, onStatus } = {}) {
   if (!verifyToken || !appSecret || !/^\d+$/.test(phoneNumberId ?? '') || !portalUrl) {
     throw new Error('WhatsApp replies require webhook secrets, a business phone number ID and a public portal URL');
   }
@@ -13,6 +13,11 @@ export function createWhatsAppReplies({ verifyToken, appSecret, accessToken, pho
   const outbound = sender ?? createMetaWhatsAppSender({ accessToken, phoneNumberId, apiVersion });
   return createMetaWebhookHandler({ verifyToken, appSecret, async onEvent(event) {
     if (event.metadata?.phone_number_id !== phoneNumberId) return;
+    for (const status of event.statuses ?? []) {
+      if (onStatus && ['sent', 'delivered', 'read', 'failed'].includes(status.status)) {
+        await onStatus(status.id, status.status.toUpperCase());
+      }
+    }
     for (const message of event.messages) {
       if (message.type !== 'text' || !/^[1-9][0-9]{7,14}$/.test(message.from ?? '') ||
           typeof message.text?.body !== 'string') continue;
