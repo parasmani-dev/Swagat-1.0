@@ -227,6 +227,8 @@ body[data-workspace=patient] .patient-page[data-patient-page=directory] #patient
 .ds-content>.panel,.ds-content>.card,.ds-content>details.card,.ds-content>.notice{margin:0 0 20px}
 .ds-content .panel,.ds-content .card,.ds-content details.card,.ds-content .empty-state{border-radius:16px;border:1px solid var(--border);background:var(--card);padding:24px}
 .ds-content .panel>h2,.ds-content .card>h2{margin:0 0 12px;font-size:22px;line-height:1.2}
+/* Hide empty status banners cleanly */
+#status:empty,#call-status:empty{display:none!important}
 .ds-content .panel>h2:not(:first-child){margin-top:28px;padding-top:24px;border-top:1px solid var(--border)}
 .ds-content .panel>p,.ds-content .card>p{margin:0 0 12px}
 .ds-content .panel>p:last-child,.ds-content .card>p:last-child{margin-bottom:0}
