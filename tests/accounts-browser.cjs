@@ -39,7 +39,7 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   const nurseContext=await browser.newContext({reducedMotion:'reduce',viewport:{width:1440,height:1000}}),nurse=await nurseContext.newPage();observe(nurse);await nurse.goto(url);await nurse.getByLabel('Full name',{exact:true}).fill('Demo Nurse');await nurse.getByLabel('Email',{exact:true}).fill('nurse@example.test');await nurse.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await nurse.getByRole('button',{name:'Create account',exact:true}).click();await nurse.locator('#queue-status').getByText('No requests assigned to your account.',{exact:true}).waitFor();
   await patient.locator('.ds-sidebar a[href="#patient-details"]').click();
   await patient.locator('#patient-details h2').waitFor();
-  assert.match(await patient.locator('#patient-details dl').innerText(),/New Patient/);
+  assert.match(await patient.locator('#patient-details dl.profile-grid').innerText(),/New Patient/);
   await patient.locator('.ds-sidebar a[href="#patient-directory"]').click();await patient.locator('#patient-directory summary').first().click();
   await supervisor.locator('[data-view=nursing]').click();
   assert((await supervisor.locator('#events .recent-booking').count())<=3);

@@ -43,7 +43,7 @@ const fs=require('node:fs/promises');
   assert.equal(await frame.locator('body').evaluate(()=>window.microphoneRequests),0);
   await page.goto(origin+'/patient');assert(await page.locator('#submit').isDisabled());
   await page.goto(origin+'/reception');assert(await page.locator('#connect').isDisabled());
-  await page.setViewportSize({width:390,height:844});await page.locator('.ds-menu').click();assert(await page.locator('.ds-shell').evaluate(el=>el.classList.contains('nav-open')));await page.locator('.ds-close').click();
+  await page.setViewportSize({width:390,height:844});await page.locator('.ds-menu').click();assert(await page.locator('.ds-shell').evaluate(el=>el.classList.contains('nav-open')));await page.keyboard.press('Escape');
   await page.goto(origin+'/nurse');assert(await page.locator('#nurse-connect').isDisabled());
   assert.equal((await page.goto(origin+'/missing-page')).status(),404);await page.getByRole('heading',{name:'Let’s find your next step.'}).waitFor();
   await fs.mkdir(path.resolve(__dirname,'../.local'),{recursive:true});
