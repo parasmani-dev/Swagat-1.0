@@ -8,6 +8,26 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
 const {sourceRows}=buildCareDataset();
 const keys=[...Object.keys(sourceRows[0]),'booking_status','patient_id'];
 const slotId='DOC-001-2026-12-28-1100';
+
+test('missing Sheets settings and an invalid interval leave the app online with auto-sync disabled', {skip:!process.env.TEST_DATABASE_URL}, async t=>{
+  const {postgresEnvironment}=await import('./support/postgres-environment.mjs');
+  const {startApplication}=await import('../apps/web/application-server.mjs');
+  const {db}=await postgresEnvironment(t);
+  const env={PORT:'0',HOST:'127.0.0.1',APP_ORIGIN:'https://swagat.example.test',SWAGAT_DEMO_ACCOUNTS:'true',
+    SWAGAT_GOOGLE_SHEET_AUTO_SYNC:'true',SWAGAT_GOOGLE_SHEET_POLL_SECONDS:'30\\'};
+  let googleCalls=0;
+  const warn=t.mock.method(console,'warn',()=>{});
+  const app=await startApplication({pool:db,env,googleFetch:async()=>{googleCalls++;throw Error('unexpected Google call');}});
+  t.after(()=>app.stop());
+  const base='http://127.0.0.1:'+app.server.address().port;
+  assert.equal((await fetch(base+'/health')).status,200);
+  const config=await fetch(base+'/frontend-config').then(r=>r.json());
+  assert.equal(config.googleScheduleAutoSync,false);
+  assert.equal(config.googleScheduleAutoSyncMisconfigured,true);
+  assert.equal(googleCalls,0);
+  assert.match(warn.mock.calls[0].arguments[0],/missing SWAGAT_GOOGLE_SHEET_ID, SWAGAT_GOOGLE_SHEET_GID, SWAGAT_GOOGLE_SERVICE_ACCOUNT_JSON/);
+  assert.match(warn.mock.calls[0].arguments[0],/SWAGAT_GOOGLE_SHEET_POLL_SECONDS must be an integer/);
+});
 function sheetRows(){
   return [keys,...sourceRows.map(row=>[
     ...Object.entries(row).map(([key,value])=>['start_time','end_time'].includes(key)?value.replace(/^0/,''):value),

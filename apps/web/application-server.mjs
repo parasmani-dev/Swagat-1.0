@@ -26,11 +26,19 @@ export async function startApplication({env=process.env,pool:testPool,clock,goog
  if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
  if(env.SUPERVISOR_SETUP_CODE&&env.SUPERVISOR_SETUP_CODE.length<32)throw Error('SUPERVISOR_SETUP_CODE must have at least 32 characters.');
  const pullGoogleSchedule=createGoogleSchedulePull(env,{fetcher:googleFetch});
- const googleAutoEnabled=env.SWAGAT_GOOGLE_SHEET_AUTO_SYNC==='true';
+ const googleAutoRequested=env.SWAGAT_GOOGLE_SHEET_AUTO_SYNC==='true';
  const googlePollSeconds=Number(env.SWAGAT_GOOGLE_SHEET_POLL_SECONDS||30);
- if(googleAutoEnabled&&(!pullGoogleSchedule||!Number.isInteger(googlePollSeconds)||googlePollSeconds<15||googlePollSeconds>3600)){
-  throw Error('Google auto-sync needs a configured sheet and a poll interval of 15–3600 seconds.');
+ const googleConfigProblems=[];
+ if(googleAutoRequested){
+  const required=['SWAGAT_GOOGLE_SHEET_ID','SWAGAT_GOOGLE_SHEET_GID','SWAGAT_GOOGLE_SERVICE_ACCOUNT_JSON'];
+  const missing=required.filter(key=>!env[key]?.trim());
+  if(missing.length)googleConfigProblems.push('missing '+missing.join(', '));
+  if(!Number.isInteger(googlePollSeconds)||googlePollSeconds<15||googlePollSeconds>3600){
+   googleConfigProblems.push('SWAGAT_GOOGLE_SHEET_POLL_SECONDS must be an integer from 15 to 3600');
+  }
+  if(googleConfigProblems.length)console.warn('Google Sheets auto-sync disabled: '+googleConfigProblems.join('. ')+'.');
  }
+ const googleAutoEnabled=googleAutoRequested&&!googleConfigProblems.length;
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
  const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
@@ -71,7 +79,7 @@ export async function startApplication({env=process.env,pool:testPool,clock,goog
    try{
     if(path==='/webhooks/whatsapp'&&whatsapp)return await whatsapp.webhook(request,response);
     if(path==='/health'&&request.method==='GET'){await pool.query('SELECT 1');return json(response,200,{ok:true,service:'swagat-application',backendConfigured:true,calling:browserVoice.enabled?'deployed-voice':'placeholder'});}
-    if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',googleSchedulePull:Boolean(pullGoogleSchedule),googleScheduleAutoSync:Boolean(googleAutoSync),calling:browserVoice.enabled?'deployed-voice':'placeholder'});
+    if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',googleSchedulePull:Boolean(pullGoogleSchedule),googleScheduleAutoSync:Boolean(googleAutoSync),googleScheduleAutoSyncMisconfigured:googleConfigProblems.length>0,calling:browserVoice.enabled?'deployed-voice':'placeholder'});
     if(path==='/patient-mode'&&request.method==='GET')return json(response,200,{authMode:'accounts',patientPin:false,profile:'care',diagnostics:true,mode:'postgres',...(clock||env.SWAGAT_DEMO_CLOCK?{referenceTime:new Date(clock?clock():Date.parse(env.SWAGAT_DEMO_CLOCK)).toISOString()}:{})});
     if(path==='/auth/config'&&request.method==='GET')return json(response,200,await accounts.config());
     if(path==='/index.html'&&request.method==='GET')return response.writeHead(302,{Location:'/patient'}).end();
