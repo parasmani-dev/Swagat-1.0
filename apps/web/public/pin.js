@@ -74,66 +74,387 @@ function consultationRescheduler(appointment,doctor,current){
  return {button:open,panel};
 }
 
-async function visitCard(order, appointments, current, doctors) {
-  const card = document.createElement('article');
-  card.className = 'card';
+const indiaDayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
+const indiaDayLabel = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short' });
+const indiaShortTime = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true });
+
+function appointmentStatusBadge(label, tone = 'pending') {
+  const badge = document.createElement('span');
+  badge.className = `badge appointment-status is-${tone}`;
+  badge.textContent = label;
+  return badge;
+}
+
+function appointmentHeader(typeLabel, titleText, statusLabel, tone) {
+  const head = document.createElement('div');
+  head.className = 'appointment-head';
+  const titleWrap = document.createElement('div');
+  titleWrap.className = 'appointment-title';
+  const type = document.createElement('small');
+  type.className = 'appointment-type';
+  type.textContent = typeLabel;
   const heading = document.createElement('h2');
-  heading.textContent = 'Scan and doctor review';
-  card.append(heading);
+  heading.textContent = titleText;
+  titleWrap.append(type, heading);
+  head.append(titleWrap, appointmentStatusBadge(statusLabel, tone));
+  return head;
+}
+
+function appointmentMetaRow(label, value, isTime = false) {
+  const row = document.createElement('div');
+  row.className = 'appointment-meta-row';
+  const key = document.createElement('dt');
+  key.textContent = label;
+  const val = document.createElement('dd');
+  if (isTime) {
+    const time = document.createElement('time');
+    time.dateTime = value;
+    time.textContent = indiaTime.format(new Date(value)) + ' India time';
+    val.append(time);
+  } else {
+    val.textContent = value;
+  }
+  row.append(key, val);
+  return row;
+}
+
+function renderDiagnosticPicker(container, { order, appointments, current, doctors, departments = [], path, change }) {
+  container.replaceChildren();
+  const loading = document.createElement('p');
+  loading.className = 'diagnostic-hint';
+  loading.textContent = 'Loading available times…';
+  container.append(loading);
   const date = value => indiaTime.format(new Date(value)) + ' India time';
-  const line = text => {
-    const row = document.createElement('p');
-    row.textContent = text;
-    card.append(row);
-  };
+
+  return (async () => {
+    try {
+      const existing = appointments.filter(row => row.kind === 'CONSULTATION' && row.status === 'CONFIRMED'
+        && Date.parse(row.slot.startsAt) > appointmentNow());
+      const raw = !order.scan && existing.length
+        ? (await Promise.all(existing.map(async row => {
+          const choices = await api(path + '/visit-options?appointmentId=' + encodeURIComponent(row.appointmentId));
+          return choices.slice(0, 1);
+        }))).flat()
+        : await api(path + '/visit-options');
+      if (session !== current) return;
+      const seen = new Set();
+      const allOptions = raw.filter(option => {
+        const key = `${option.existingAppointmentId ?? ''}|${option.review?.departmentId ?? ''}|${option.review?.doctorId ?? ''}|${option.scan?.startsAt ?? ''}|${option.review?.startsAt ?? ''}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      container.replaceChildren();
+      if (!allOptions.length) {
+        const empty = document.createElement('p');
+        empty.className = 'diagnostic-hint';
+        empty.textContent = 'No suitable times available. Please contact reception.';
+        container.append(empty);
+        return;
+      }
+
+      const deptName = id => departments.find(d => d.departmentId === id)?.name ?? id ?? 'Department';
+      const availableDeptIds = [...new Set(allOptions.map(o => o.review?.departmentId).filter(Boolean))]
+        .sort((a, b) => deptName(a).localeCompare(deptName(b)));
+
+      const filterBar = document.createElement('div');
+      filterBar.className = 'diagnostic-filters';
+
+      const deptLabel = document.createElement('label');
+      deptLabel.textContent = 'Review department';
+      const deptSelect = document.createElement('select');
+      deptSelect.setAttribute('aria-label', 'Review department');
+      const deptPlaceholder = new Option('Select department', '');
+      deptPlaceholder.disabled = true;
+      deptPlaceholder.selected = true;
+      deptSelect.append(deptPlaceholder);
+      for (const id of availableDeptIds) deptSelect.append(new Option(deptName(id), id));
+      deptLabel.append(deptSelect);
+
+      const docLabel = document.createElement('label');
+      docLabel.textContent = 'Review doctor';
+      const docSelect = document.createElement('select');
+      docSelect.setAttribute('aria-label', 'Review doctor');
+      docLabel.append(docSelect);
+
+      filterBar.append(deptLabel, docLabel);
+
+      const step1 = document.createElement('p');
+      step1.className = 'diagnostic-step';
+      step1.textContent = 'Select a date';
+      step1.hidden = true;
+      const dateStrip = document.createElement('div');
+      dateStrip.className = 'diagnostic-dates';
+      dateStrip.setAttribute('role', 'group');
+      dateStrip.setAttribute('aria-label', 'Available dates');
+      dateStrip.hidden = true;
+
+      const step2 = document.createElement('p');
+      step2.className = 'diagnostic-step';
+      step2.hidden = true;
+      const grid = document.createElement('div');
+      grid.className = 'diagnostic-grid';
+
+      const syncDoctorFilter = () => {
+        const selectedDept = deptSelect.value;
+        docSelect.replaceChildren();
+        if (!selectedDept) {
+          const placeholder = new Option('Select doctor', '');
+          placeholder.disabled = true;
+          placeholder.selected = true;
+          docSelect.append(placeholder);
+          docSelect.disabled = true;
+          return;
+        }
+        docSelect.disabled = false;
+        const placeholder = new Option('Select doctor', '');
+        placeholder.disabled = true;
+        placeholder.selected = true;
+        docSelect.append(placeholder);
+        const matching = allOptions.filter(o => o.review?.departmentId === selectedDept);
+        const docIds = [...new Set(matching.map(o => o.review?.doctorId).filter(Boolean))];
+        for (const id of docIds) {
+          const doc = doctors.find(d => d.doctorId === id);
+          docSelect.append(new Option(doc?.name ?? id, id));
+        }
+      };
+
+      const renderFiltered = () => {
+        const selectedDept = deptSelect.value;
+        const selectedDoc = docSelect.value;
+        dateStrip.replaceChildren();
+        grid.replaceChildren();
+        if (!selectedDept || !selectedDoc) {
+          step1.hidden = true;
+          dateStrip.hidden = true;
+          step2.hidden = true;
+          return;
+        }
+        const filtered = allOptions.filter(o =>
+          o.review?.departmentId === selectedDept &&
+          o.review?.doctorId === selectedDoc);
+
+        const byDay = new Map();
+        for (const option of filtered) {
+          const anchor = change ? option.review.startsAt : option.scan.startsAt;
+          const key = indiaDayKey.format(new Date(anchor));
+          if (!byDay.has(key)) byDay.set(key, { label: indiaDayLabel.format(new Date(anchor)), items: [] });
+          byDay.get(key).items.push(option);
+        }
+        const days = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+
+        if (!days.length) {
+          step1.hidden = true;
+          dateStrip.hidden = true;
+          step2.hidden = false;
+          step2.textContent = 'No matching slots';
+          const empty = document.createElement('p');
+          empty.className = 'diagnostic-hint';
+          empty.textContent = 'No scan and review combinations match this selection.';
+          grid.append(empty);
+          return;
+        }
+        step1.hidden = false;
+        dateStrip.hidden = false;
+        step2.hidden = false;
+
+        const renderDay = activeKey => {
+          for (const btn of dateStrip.querySelectorAll('button')) {
+            btn.setAttribute('aria-pressed', String(btn.dataset.day === activeKey));
+          }
+          const entry = byDay.get(activeKey);
+          step2.textContent = `${entry.label} · ${entry.items.length} ${entry.items.length === 1 ? 'option' : 'options'} (IST)`;
+          grid.replaceChildren();
+          for (const option of entry.items) {
+            const doctor = doctors.find(item => item.doctorId === option.review.doctorId);
+            const reviewDeptLabel = deptName(option.review?.departmentId);
+            const scanStr = indiaShortTime.format(new Date(option.scan.startsAt));
+            const reviewStr = indiaShortTime.format(new Date(option.review.startsAt));
+            const confirmText = option.existingAppointmentId
+              ? `Book scan ${date(option.scan.startsAt)} and keep ${doctor?.name ?? 'doctor'} on ${date(option.review.startsAt)}?`
+              : change
+              ? `Move review to ${date(option.review.startsAt)}${doctor ? ` (${doctor.name})` : ''}?`
+              : `Book scan on ${date(option.scan.startsAt)} and review on ${date(option.review.startsAt)}${doctor ? ` with ${doctor.name}` : ''}${reviewDeptLabel ? ` (${reviewDeptLabel})` : ''}?`;
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'diagnostic-option-card';
+
+            const times = document.createElement('div');
+            times.className = 'diagnostic-option-times';
+            if (change) {
+              const revPart = document.createElement('span');
+              revPart.className = 'diag-slot';
+              const revTag = document.createElement('b');
+              revTag.textContent = 'REVIEW';
+              const revVal = document.createElement('strong');
+              revVal.textContent = reviewStr;
+              revPart.append(revTag, revVal);
+              times.append(revPart);
+            } else {
+              const scanPart = document.createElement('span');
+              scanPart.className = 'diag-slot';
+              const scanTag = document.createElement('b');
+              scanTag.textContent = 'SCAN';
+              const scanVal = document.createElement('strong');
+              scanVal.textContent = scanStr;
+              scanPart.append(scanTag, scanVal);
+
+              const arrow = document.createElement('span');
+              arrow.className = 'diag-arrow';
+              arrow.setAttribute('aria-hidden', 'true');
+              arrow.textContent = '→';
+
+              const revPart = document.createElement('span');
+              revPart.className = 'diag-slot';
+              const revTag = document.createElement('b');
+              revTag.textContent = 'REVIEW';
+              const revVal = document.createElement('strong');
+              revVal.textContent = reviewStr;
+              revPart.append(revTag, revVal);
+
+              times.append(scanPart, arrow, revPart);
+            }
+
+            const meta = document.createElement('div');
+            meta.className = 'diagnostic-option-meta';
+            const docWrap = document.createElement('span');
+            docWrap.className = 'diagnostic-option-doctor';
+            const docNameEl = document.createElement('b');
+            docNameEl.textContent = doctor?.name ?? 'Doctor review';
+            docWrap.append(docNameEl);
+            const cta = document.createElement('small');
+            cta.className = 'diagnostic-option-cta';
+            cta.textContent = option.existingAppointmentId ? 'Keep visit →' : change ? 'Move →' : 'Book →';
+            meta.append(docWrap, cta);
+
+            btn.append(times, meta);
+            btn.addEventListener('click', async () => {
+              if (session !== current || !window.confirm(confirmText)) return;
+              btn.disabled = true;
+              try {
+                await api(path + (change ? '/review/reschedule' : '/book'), {
+                  method: 'POST', headers: { 'idempotency-key': crypto.randomUUID() },
+                  body: change ? { slotId: option.review.slotId, approvalId: option.approvalId, confirmedByPatient: true }
+                    : { scanSlotId: option.scan.slotId, reviewSlotId: option.review.slotId,
+                        expectedReadyAt: option.expectedReadyAt, existingAppointmentId: option.existingAppointmentId, confirmedByPatient: true },
+                });
+                if (session === current) await loadAppointments();
+              } catch (error) {
+                if (session === current) showError(error);
+                btn.disabled = false;
+              }
+            });
+            grid.append(btn);
+          }
+        };
+
+        for (const [key, entry] of days) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'booking-date';
+          pill.dataset.day = key;
+          const label = document.createElement('span');
+          label.textContent = entry.label;
+          const count = document.createElement('small');
+          count.textContent = `${entry.items.length} ${entry.items.length === 1 ? 'slot' : 'slots'}`;
+          pill.append(label, count);
+          pill.addEventListener('click', () => renderDay(key));
+          dateStrip.append(pill);
+        }
+
+        renderDay(days[0][0]);
+      };
+
+      deptSelect.addEventListener('change', () => {
+        syncDoctorFilter();
+        renderFiltered();
+      });
+      docSelect.addEventListener('change', renderFiltered);
+
+      syncDoctorFilter();
+      if (availableDeptIds.length > 0) container.append(filterBar);
+      container.append(step1, dateStrip, step2, grid);
+      renderFiltered();
+    } catch (error) {
+      if (session === current) {
+        container.replaceChildren();
+        const err = document.createElement('p');
+        err.className = 'diagnostic-hint';
+        err.textContent = error.message || 'Could not load available times.';
+        container.append(err);
+      }
+    }
+  })();
+}
+
+async function visitCard(order, appointments, current, doctors, { forBooking = false, departments = [] } = {}) {
+  const card = document.createElement('article');
+  card.className = 'card appointment-card';
+  const statusLabel = order.requiresStaffFollowUp
+    ? 'FOLLOW-UP NEEDED'
+    : order.reviewNeedsReschedule
+    ? 'RESCHEDULE REVIEW'
+    : order.scan
+    ? (order.review?.status ?? order.scan.status ?? 'SCHEDULED')
+    : 'ORDER READY';
+  const statusTone = order.requiresStaffFollowUp || order.reviewNeedsReschedule
+    ? 'urgent'
+    : order.scan ? 'confirmed' : 'pending';
+  card.dataset.kind = 'diagnostic';
+  card.dataset.tone = statusTone;
+  card.append(appointmentHeader(
+    forBooking ? 'DOCTOR-ORDERED DIAGNOSTIC' : 'DIAGNOSTIC ORDER',
+    'Scan and doctor review',
+    statusLabel,
+    statusTone,
+  ));
+  const date = value => indiaTime.format(new Date(value)) + ' India time';
+  const meta = document.createElement('dl');
+  meta.className = 'appointment-meta';
+  meta.append(appointmentMetaRow('Location', 'Diagnostic Centre · Ground Floor'));
+  if (forBooking) meta.append(appointmentMetaRow('Visit format', '30-min scan → report → doctor review'));
   const linked = appointments.filter(row => row.diagnosticOrderId === order.orderId)
     .sort((a, b) => Date.parse(a.slot.startsAt) - Date.parse(b.slot.startsAt));
-  line('Diagnostic Centre · Ground Floor');
   for (const row of linked) {
     const doctor = doctors.find(item => item.doctorId === row.slot.doctorId);
-    line((row.kind === 'SCAN' ? 'Scan' : doctor?.name ?? 'Doctor review') + ' · ' + date(row.slot.startsAt) + ' · ' + row.status);
+    meta.append(appointmentMetaRow(
+      row.kind === 'SCAN' ? 'Scan' : doctor?.name ?? 'Doctor review',
+      date(row.slot.startsAt) + ' · ' + row.status,
+    ));
   }
   const ready = order.report.actualReadyAt || order.report.expectedReadyAt;
-  if (ready) line((order.report.actualReadyAt ? 'Report ready' : 'Report expected') + ' · ' + date(ready));
+  if (ready) {
+    meta.append(appointmentMetaRow(order.report.actualReadyAt ? 'Report ready' : 'Report expected', date(ready)));
+  }
+  card.append(meta);
   if (order.requiresStaffFollowUp) {
-    line('Please contact reception about this visit.');
+    const note = document.createElement('p');
+    note.className = 'appointment-note';
+    note.textContent = 'Please contact reception about this visit.';
+    card.append(note);
   } else if (!order.scan || order.reviewNeedsReschedule) {
     const path = '/diagnostic-orders/' + encodeURIComponent(order.orderId);
-    const existing = appointments.filter(row => row.kind === 'CONSULTATION' && row.status === 'CONFIRMED'
-      && Date.parse(row.slot.startsAt) > appointmentNow());
-    const options = !order.scan && existing.length
-      ? (await Promise.all(existing.map(async row => {
-        const choices = await api(path + '/visit-options?appointmentId=' + encodeURIComponent(row.appointmentId));
-        return choices.slice(0, 1);
-      }))).flat()
-      : await api(path + '/visit-options');
-    if (!options.length) line('No suitable times available. Please contact reception.');
-    for (const option of options) {
-      const change = Boolean(order.scan);
-      const doctor = doctors.find(item => item.doctorId === option.review.doctorId);
-      const label = option.existingAppointmentId
-        ? 'Book scan ' + date(option.scan.startsAt) + ' and keep ' + doctor.name + ' on ' + date(option.review.startsAt)
-        : change ? 'Move review only to ' + date(option.review.startsAt)
-        : 'Book scan ' + date(option.scan.startsAt) + ' and review ' + date(option.review.startsAt);
-      const button = document.createElement('button');
-      button.textContent = label;
-      button.addEventListener('click', async () => {
-        if (session !== current || !window.confirm(label + '?')) return;
-        button.disabled = true;
-        try {
-          await api(path + (change ? '/review/reschedule' : '/book'), {
-            method: 'POST', headers: { 'idempotency-key': crypto.randomUUID() },
-            body: change ? { slotId: option.review.slotId, approvalId: option.approvalId, confirmedByPatient: true }
-              : { scanSlotId: option.scan.slotId, reviewSlotId: option.review.slotId,
-                  expectedReadyAt: option.expectedReadyAt, existingAppointmentId: option.existingAppointmentId, confirmedByPatient: true },
-          });
-          if (session === current) await loadAppointments();
-        } catch (error) {
-          if (session === current) showError(error);
-          button.disabled = false;
-        }
+    const change = Boolean(order.scan);
+    if (forBooking) {
+      const slotArea = document.createElement('div');
+      slotArea.className = 'diagnostic-picker-inline';
+      card.append(slotArea);
+      void renderDiagnosticPicker(slotArea, { order, appointments, current, doctors, departments, path, change });
+    } else {
+      const picker = document.createElement('details');
+      picker.className = 'diagnostic-picker';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Choose a new review time';
+      const optionsWrap = document.createElement('div');
+      picker.append(summary, optionsWrap);
+      let loaded = false;
+      picker.addEventListener('toggle', () => {
+        if (!picker.open || loaded) return;
+        loaded = true;
+        void renderDiagnosticPicker(optionsWrap, { order, appointments, current, doctors, departments, path, change });
       });
-      card.append(button);
+      card.append(picker);
     }
   }
   return card;
@@ -153,11 +474,19 @@ async function loadAppointments() {
       diagnostics ? api('/diagnostic-orders') : [],
     ]);
     if (current !== session) return;
-    const visits = await Promise.all(orders.map(order => visitCard(order, appointments, current, doctors)));
+    const bookingSection = document.querySelector('#diagnostic-booking-section');
+    const unscheduledOrders = orders.filter(order => !order.scan && !order.requiresStaffFollowUp);
+    const bookedOrders = orders.filter(order => order.scan || order.requiresStaffFollowUp);
+    const visits = await Promise.all(bookedOrders.map(order => visitCard(order, appointments, current, doctors, { departments })));
+    const bookingCards = await Promise.all(unscheduledOrders.map(order => visitCard(order, appointments, current, doctors, { forBooking: true, departments })));
     if (current !== session) return;
+    if (bookingSection) {
+      bookingSection.hidden = !bookingCards.length;
+      bookingSection.replaceChildren(...bookingCards);
+    }
     list.replaceChildren();
     visits.forEach((card, index) => {
-      const order = orders[index];
+      const order = bookedOrders[index];
       const past = order.review && (order.review.status === 'CANCELLED' ||
         appointments.some(row => row.appointmentId === order.review.appointmentId && Date.parse(row.slot.startsAt) <= appointmentNow()));
       (past ? historyList : list).append(card);
@@ -168,26 +497,30 @@ async function loadAppointments() {
       const doctor = doctors.find(item => item.doctorId === appointment.slot.doctorId);
       const department = departments.find(item => item.departmentId === doctor?.departmentId);
       const card = document.createElement('article');
-      card.className = 'card';
+      card.className = 'card appointment-card';
       card.dataset.appointmentId=appointment.appointmentId;
-      const title = document.createElement('h2');
-      title.textContent = doctor?.name ?? appointment.kind;
-      const time = document.createElement('time');
-      time.dateTime = appointment.slot.startsAt;
-      time.textContent = indiaTime.format(new Date(time.dateTime)) + ' India time';
-      const details = document.createElement('p');
-      details.textContent = [department?.name, department?.location].filter(Boolean).join(' · ');
-      const state = document.createElement('strong');
-      state.textContent = appointment.status;
-      card.append(title, time, details, state);
-      const upcoming = appointment.status !== 'CANCELLED' && Date.parse(time.dateTime) > appointmentNow();
+      const titleText = doctor?.name ?? appointment.kind;
+      const tone = appointment.status === 'CONFIRMED' ? 'confirmed' : appointment.status === 'CANCELLED' ? 'cancelled' : 'pending';
+      card.dataset.kind = 'consultation';
+      card.dataset.tone = tone;
+      card.append(appointmentHeader(appointment.kind, titleText, appointment.status, tone));
+      const meta = document.createElement('dl');
+      meta.className = 'appointment-meta';
+      meta.append(appointmentMetaRow('Date & time', appointment.slot.startsAt, true));
+      const locationText = [department?.name, department?.location].filter(Boolean).join(' · ');
+      if (locationText) meta.append(appointmentMetaRow('Location', locationText));
+      card.append(meta);
+      const upcoming = appointment.status !== 'CANCELLED' && Date.parse(appointment.slot.startsAt) > appointmentNow();
       if (appointment.status === 'CONFIRMED' && upcoming) {
         const reschedule=consultationRescheduler(appointment,doctor,current);
+        reschedule.button.classList.add('secondary');
         const cancel = document.createElement('button');
+        cancel.type = 'button';
         cancel.textContent = 'Cancel appointment';
+        const formattedTime = indiaTime.format(new Date(appointment.slot.startsAt)) + ' India time';
         cancel.addEventListener('click', async () => {
           if (current !== session) return;
-          if (!window.confirm(`Cancel the appointment with ${title.textContent} on ${time.textContent}?`)) return;
+          if (!window.confirm(`Cancel the appointment with ${titleText} on ${formattedTime}?`)) return;
           cancel.disabled = true;
           try {
             await api('/appointments/' + encodeURIComponent(appointment.appointmentId) + '/cancel', {

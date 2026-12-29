@@ -13,9 +13,13 @@ let bookingKey=null;
 
 const format=iso=>new Date(iso).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
 function progress(index){document.querySelectorAll('.booking-progress li').forEach((step,i)=>{step.classList.toggle('is-complete',i<index);if(i===index)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');});}
-function options(select,rows,key){
- select.replaceChildren(...rows.map(row=>{const option=document.createElement('option');option.value=row[key];option.textContent=row.name;return option;}));
+function options(select,rows,key,placeholderText){
+ const placeholder=new Option(placeholderText,'');
+ placeholder.disabled=true;
+ placeholder.selected=true;
+ select.replaceChildren(placeholder,...rows.map(row=>{const option=document.createElement('option');option.value=row[key];option.textContent=row.name;return option;}));
 }
+function syncFindButton(){find.disabled=!department.value||!doctor.value;}
 function clearSelection(){
  selectionVersion++;
  selectedSlot=null;
@@ -23,16 +27,28 @@ function clearSelection(){
  review.hidden=true;
  slots.replaceChildren();
  progress(0);
+ syncFindButton();
 }
 function showError(error){slots.textContent=error.message;slots.setAttribute('role','alert');review.hidden=true;}
 async function loadDoctors(){
  clearSelection();
  const version=selectionVersion;
- doctor.replaceChildren();
+ if(!department.value){
+  options(doctor,[],'doctorId','Select doctor');
+  doctor.disabled=true;
+  syncFindButton();
+  return;
+ }
+ doctor.disabled=true;
+ options(doctor,[],'doctorId','Loading doctors…');
  try{
   const rows=await api('/directory/doctors?departmentId='+encodeURIComponent(department.value));
-  if(version===selectionVersion)options(doctor,rows,'doctorId');
- }catch(error){if(version===selectionVersion)showError(error);}
+  if(version===selectionVersion){
+   options(doctor,rows,'doctorId','Select doctor');
+   doctor.disabled=!rows.length;
+   syncFindButton();
+  }
+ }catch(error){if(version===selectionVersion){doctor.disabled=true;showError(error);}}
 }
 function showReview(row){
  selectedSlot=row;
@@ -114,4 +130,4 @@ confirmBooking.onclick=async()=>{
  }catch(error){showError(error);}finally{confirmBooking.disabled=false;}
 };
 document.querySelector('#sign-out').addEventListener('click',clearSelection);
-api('/directory/departments').then(async rows=>{options(department,rows,'departmentId');await loadDoctors();}).catch(showError);
+api('/directory/departments').then(rows=>{options(department,rows,'departmentId','Select department');options(doctor,[],'doctorId','Select doctor');doctor.disabled=true;syncFindButton();}).catch(showError);
