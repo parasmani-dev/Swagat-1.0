@@ -412,6 +412,9 @@ class LocalVoiceTests(unittest.TestCase):
                 ws.send_json({'type': 'speech_start'})
                 ws.send_bytes(PCM)
                 ws.send_json({'type': 'speech_end'})
+                self.assertEqual(ws.receive_json(), {
+                    'type': 'transcript', 'text': 'Which doctor should I visit?',
+                })
                 reply = ws.receive_json()
                 self.assertIn('General Medicine', reply['text'])
                 self.assertEqual(base64.b64decode(ws.receive_json()['audio']), PCM)
@@ -1121,11 +1124,11 @@ class QuestionTests(unittest.IsolatedAsyncioTestCase):
             return await FakeApi.request(self.api, path, **kwargs)
         self.api.request = directory
         self.api.doctors.append(dict(doctorId='D2', departmentId='general', name='Dr. Afternoon'))
-        answer = 'Dr. Test has openings on 2030-01-15.'
-        create = self.writer({'answer': answer}, {'approved': True})
+        answer = 'On 2030-01-15, doctors with matching openings include Dr. Test.'
+        create = self.writer()
         self.model.decision = dict(action='info_availability', date='2030-01-15')
         self.assertEqual(await self.call.handle('Who is available tomorrow morning?'), answer)
-        self.assertNotIn('Afternoon', str(create.await_args_list))
+        create.assert_not_awaited()
         self.assertEqual(self.call.state, 'intent')
 
     async def test_no_writer_for_sensitive_or_transactional_turns(self):

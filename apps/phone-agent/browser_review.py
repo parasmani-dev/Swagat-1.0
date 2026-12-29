@@ -16,7 +16,8 @@ def stamp(value):
 
 
 class ReviewChange:
-    def __init__(self):
+    def __init__(self, *, account_call_id=None):
+        self.account_call_id = account_call_id
         self.pending = False
         self.proposal = None
 
@@ -32,7 +33,7 @@ class ReviewChange:
             return None
         if re.search('[ऀ-ॿ]', phrase):
             call.language = 'hi'
-        if not call.token or not call.voice_call:
+        if not call.token or not (self.account_call_id or call.voice_call):
             self.clear(call)
             self.pending = True
             call.state = 'id'
@@ -89,7 +90,7 @@ class ReviewChange:
                 return status + (' नया समय नहीं मिला। पुराना रिव्यू रखा है।' if hi else ' No replacement found. I kept your original review.')
             option = min(choices, key=lambda o: datetime.fromisoformat(o['review']['startsAt']))
             old, new = (stamp(option[k]['startsAt']) for k in ('originalReview', 'review'))
-            self.proposal = (path, order, option, call.voice_call)
+            self.proposal = (path, order, option, self.account_call_id or call.voice_call)
             call.state = 'confirm'
             return status + (f' स्कैन वही रहेगा। सिर्फ रिव्यू {old} से {new} पर बदल दूँ?' if hi else
                              f' Your scan stays unchanged. Move only the review from {old} to {new} IST?')
@@ -108,7 +109,7 @@ class ReviewChange:
     async def commit(self, call):
         path, order, option, scope = self.proposal
         self.clear(call)
-        if scope != call.voice_call or call.closed:
+        if not call.token or scope != (self.account_call_id or call.voice_call) or call.closed:
             return call.say('unknown')
         target = option['review']['slotId']
         body = dict(slotId=target, approvalId=option['approvalId'], confirmedByPatient=True)
