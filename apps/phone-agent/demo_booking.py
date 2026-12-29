@@ -4,8 +4,13 @@ import json
 import os
 import subprocess
 from datetime import datetime
+from dataclasses import dataclass, field
+from http.client import HTTPException
+from http.cookiejar import CookieJar
+from urllib.parse import urlsplit
+from deployed_browser_voice import NoRedirect
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 from uuid import uuid4
 
 
@@ -37,8 +42,24 @@ def speak(prompt):
     return result.stdout
 
 
+@dataclass(frozen=True)
+class AccountBooking:
+    origin: str
+    password: str = field(repr=False)
+
+    def __post_init__(self):
+        url = urlsplit(self.origin)
+        if (not url.hostname or url.username is not None or url.port == 0 or url.netloc.endswith(":")
+                or self.origin != f"{url.scheme}://{url.netloc}" or not self.origin.isascii()
+                or any(c.isspace() or c == "\\" for c in self.origin)
+                or url.scheme != "https"):
+            raise ValueError("Use an HTTPS origin without a path or credentials.")
+        if not self.password:
+            raise ValueError("Account booking requires a demo password.")
+
+
 class DemoBooking:
-    def __init__(self, port, caller_patient_id=None):
+    def __init__(self, port, caller_patient_id=None, *, account=None):
         self.port = port
         self.offered = []
         self.department = None
@@ -47,6 +68,15 @@ class DemoBooking:
         self.day = None
         self.caller_patient_id = caller_patient_id
         self.base = f"http://127.0.0.1:{port}/v1/"
+        self.account = account
+        self.directory = {}
+        self.open = urlopen
+        if account:
+            if not caller_patient_id:
+                raise ValueError("Account booking requires a mapped caller.")
+            self.base = account.origin + "/patient-api/"
+            self.cookies = CookieJar()
+            self.open = build_opener(NoRedirect(), HTTPCookieProcessor(self.cookies)).open
         self.headers = {"Content-Type": "application/json"}
         self.prompt = ""
         self.selected = None
@@ -57,8 +87,15 @@ class DemoBooking:
         self.finished = False
 
     def request(self, path, body=None):
+        if self.account and path.split("?", 1)[0] not in ("directory/doctors", "directory/departments", "slots"):
+            self.verify()
+        if body is None and path in self.directory:
+            return self.directory[path]
+        return self.send(self.base + path, body)
+
+    def send(self, url, body):
         data = json.dumps(body).encode() if body is not None else None
-        with urlopen(Request(self.base + path, data, self.headers), timeout=4) as response:
+        with self.open(Request(url, data, self.headers), timeout=7 if self.account else 4) as response:
             return json.load(response)
 
     def department_prompt(self):
@@ -115,6 +152,20 @@ class DemoBooking:
         return self.prompt
 
     def verify(self):
+        if self.account:
+            if "X-CSRF-Token" in self.headers:
+                return
+            self.headers["Origin"] = self.account.origin
+            session = self.send(self.account.origin + "/auth/login", {
+                "patientId": self.caller_patient_id, "password": self.account.password, "role": "patient",
+            })
+            user = session["user"]
+            if (user["role"] != "patient" or user["patientId"] != self.caller_patient_id
+                    or user.get("passwordChangeRequired") or not session["csrfToken"] or not self.cookies):
+                self.cookies.clear()
+                raise ValueError("Invalid patient session.")
+            self.headers["X-CSRF-Token"] = session["csrfToken"]
+            return
         if "Authorization" in self.headers:
             return
         if self.caller_patient_id:
@@ -128,6 +179,14 @@ class DemoBooking:
             self.headers["Authorization"] = "Bearer " + session["accessToken"]
             return
         raise ValueError("A verified patient session is required.")
+
+    def close_account(self):
+        if self.account and "X-CSRF-Token" in self.headers:
+            try:
+                self.send(self.account.origin + "/auth/logout", {})
+            finally:
+                self.cookies.clear()
+                self.headers.pop("X-CSRF-Token", None)
 
     def confirm(self):
         self.verify()
@@ -181,11 +240,20 @@ class DemoBooking:
                         return "That slot is no longer available. Please choose another time."
                     return "That time is no longer available. " + self.offer()
                 raise
-            except OSError:
+            except (OSError, HTTPException):
+                if self.account:
+                    # Reconcile a lost response using the same patient and slot before retrying.
+                    if any(self.confirmed(row) for row in self.request("appointments")):
+                        self.finished = True
+                        return "Your appointment is booked."
                 if attempt:
                     raise
                 continue
             self.finished = True
-            if result["status"] == "CONFIRMED" and result["slotId"] == self.selected:
+            if self.confirmed(result):
                 return "Your appointment is booked."
             return "I could not confirm the booking. Please ask for help."
+
+    def confirmed(self, row):
+        return (row["status"] == "CONFIRMED" and row["slotId"] == self.selected
+                and (not self.account or row["patientId"] == self.caller_patient_id))

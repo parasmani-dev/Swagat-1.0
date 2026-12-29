@@ -61,7 +61,15 @@ The account portal links to `/phone-call`, where callers can dial the configured
 
 To send Exotel handoffs to Reception, set a separate random `SWAGAT_EXOTEL_HANDOFF_TOKEN` of at least 32 characters in the Render account app and the Exotel agent’s private environment. Set `SWAGAT_EXOTEL_NURSE_ID` in Render to the enabled triage staff ID whose phone is the sole member of the Exotel Connect group. Run one Render instance. The nurse opens `/triage` and selects **Available for Exotel calls**. The tab renews availability every eight seconds, and availability expires after twenty seconds. Reception assigns the case from **Calls & handoffs**. The agent can verify acceptance for the matching call and case for up to sixty seconds after the first request while the nurse is available.
 
-For Vernit’s laptop build, use its private `account.env` and `start-booking.ps1 -AccountBooking`. The standalone Exotel entry point in this repo also accepts `SWAGAT_PHONE_HANDOFF_ORIGIN` (the portal’s HTTPS origin) and `SWAGAT_EXOTEL_HANDOFF_TOKEN` when run with `--handoff`. Verify the shared setup with a fictional call, including a missed transfer, before using it in the demo.
+For the Exotel account demo, put these settings in the private Windows file `%TEMP%/swagat-exotel-demo/account.env`, one `NAME=value` per line. Use a fictional patient account and a dedicated test phone.
+
+- `SWAGAT_BOOKING_ORIGIN` is the HTTPS portal origin without a path. Set `SWAGAT_BOOKING_PASSWORD` to the demo patient's password and `SWAGAT_DEMO_CALLER_MAP` to one `phone=patientId` pair.
+- Set `EXOTEL_GREETING_ROUTE_TOKEN` to the existing private Voicebot route token. Set `OPENAI_API_KEY` and `SARVAM_API_KEY` for the voice services. Account mode defaults to `gpt-6-luna` and accepts `SWAGAT_OPENAI_MODEL` for a different Responses model.
+- Set `SWAGAT_EXOTEL_HANDOFF_TOKEN` for nurse transfers. The launcher checks the portal and prepares the hold announcement on first use. An optional `hold-music.wav` alternates with it. Use mono 8 kHz, 16-bit PCM WAV files for `greeting.wav`, `rate-limit.wav` and hold audio.
+
+From the repository root, run `.\apps\phone-agent\start-booking.ps1 -AccountBooking -LowLatency`. The default account port is 5002. LowLatency prepares the generic booking prompts in English, Hindi and Hinglish and shortens the initial playback buffer when audio arrives quickly. Keep the private environment, WAV files and logs outside Git.
+
+The standalone Exotel entry point also accepts `SWAGAT_PHONE_HANDOFF_ORIGIN` and `SWAGAT_EXOTEL_HANDOFF_TOKEN` with `--handoff` for the mock booking demo. Verify the shared setup with a fictional call, including a missed transfer, before using it in the demo.
 
 ## Checks and local rehearsal
 
