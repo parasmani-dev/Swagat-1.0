@@ -1,4 +1,5 @@
 import {navIcon} from './nav-icons.js';
+import './custom-select.js';
 const role=/\/(hospital|reception)/.test(location.pathname)?'reception':/\/(nurse|triage)/.test(location.pathname)?'nurse':'patient';
 const names={patient:'Patient portal',reception:'Reception dashboard',nurse:'Nurse workspace'};
 const paths={patient:'/patient',reception:'/reception',nurse:'/nurse'};
@@ -15,7 +16,7 @@ if(content){
  const oldSignout=role==='reception'?document.querySelector('#sign-out'):null;
  const nav=oldAside?.querySelector('nav');const shell=document.createElement('div');shell.className='ds-shell';
  const sidebar=document.createElement('aside');sidebar.className='ds-sidebar';sidebar.id='workspace-navigation';
- sidebar.innerHTML='<a class="ds-brand" href="/workspaces.html" aria-label="Swagat home"><i>✳</i>swagat.</a><div class="ds-workspace-label">'+({patient:'PATIENT',reception:'RECEPTION',nurse:'CARE TEAM'}[role])+'</div><nav aria-label="Workspace navigation"></nav><div class="ds-sidebar-bottom"><button class="ds-close secondary">Close navigation</button></div><div class="ds-resize" role="separator" aria-label="Resize navigation" aria-orientation="vertical" tabindex="0"></div>';
+ sidebar.innerHTML='<a class="ds-brand" href="/workspaces.html" aria-label="Swagat home"><i><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="butt" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg></i>swagat.</a><div class="ds-workspace-label">'+({patient:'PATIENT',reception:'RECEPTION',nurse:'CARE TEAM'}[role])+'</div><nav aria-label="Workspace navigation"></nav><div class="ds-sidebar-bottom"><button class="ds-close secondary">Close navigation</button></div><div class="ds-resize" role="separator" aria-label="Resize navigation" aria-orientation="vertical" tabindex="0"></div>';
  const home=document.createElement('a');home.className='ds-home-link';home.href='/workspaces.html';home.textContent='← Swagat home';sidebar.querySelector('.ds-sidebar-bottom').prepend(home);
  const navigation=sidebar.querySelector('nav');
  if(nav){
@@ -32,7 +33,7 @@ if(content){
    const title=content.querySelector('#title');if(title)title.textContent=selected.textContent.trim();
   }
  }
- else {const items=role==='patient'?[['details','My details','#patient-details'],['directory','Hospital directory','#patient-directory'],['reservations','My appointments','#appointment-list'],['booking','Book consultation','#book-consultation'],['history','Appointment history','#history']]:[['nursing','Assigned requests','#cases'],['refresh','Refresh queue','#refresh']];items.forEach(([icon,label,href],i)=>{const a=document.createElement('a');a.href=href;a.append(navIcon(icon),document.createTextNode(label));if(i===0)a.className='active';a.onclick=()=>{if(href==='#book-consultation')document.querySelector('#book-consultation')?.closest('details')?.setAttribute('open','');if(href==='#history')document.querySelector('#history')?.setAttribute('open','');if(href==='#refresh')document.querySelector('#refresh')?.click();};navigation.append(a);});}
+ else {const items=role==='patient'?[['details','My details','#patient-details'],['booking','Book consultation','#book-consultation'],['reservations','My appointments','#appointment-list'],['directory','Hospital directory','#patient-directory']]:[['nursing','Assigned requests','#cases'],['refresh','Refresh queue','#refresh']];items.forEach(([icon,label,href],i)=>{const a=document.createElement('a');a.href=href;a.append(navIcon(icon),document.createTextNode(label));if(i===0)a.className='active';a.onclick=()=>{if(href==='#book-consultation')document.querySelector('#book-consultation')?.closest('details')?.setAttribute('open','');if(href==='#refresh')document.querySelector('#refresh')?.click();};navigation.append(a);});}
  oldAside?.remove();oldHeader?.remove();
  const main=document.createElement('div');main.className='ds-main';const header=document.createElement('header');header.className='ds-topbar';
  header.innerHTML='<button class="ds-menu" aria-label="Toggle navigation" aria-controls="workspace-navigation" aria-expanded="false">☰</button><div class="ds-search"><input type="search" aria-label="Search current workspace" placeholder="Search this workspace…"></div><div class="ds-spacer"></div><button class="ds-theme" aria-label="Switch to dark theme">◐</button><div class="ds-user"><span class="initials">'+({patient:'PT',reception:'RC',nurse:'RN'}[role])+'</span><span class="ds-user-name">'+names[role]+'</span></div>';
