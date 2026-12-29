@@ -38,6 +38,7 @@ function renderHandoffs(){
  }
  for(const button of document.querySelectorAll('[data-assign-case]'))button.onclick=safe(async()=>{const caseId=button.dataset.assignCase;const choice=[...document.querySelectorAll('[data-nurse-for]')].find(select=>select.dataset.nurseFor===caseId);if(!choice?.value)throw new Error('Select an enabled triage nurse.');button.disabled=true;try{await api('/escalations/'+encodeURIComponent(caseId)+'/assign',{assigneeId:choice.value});await refreshHandoffs();}finally{button.disabled=false;}});
  $('nurse-list').innerHTML=(data?.nurses??[]).map(n=>{const assigned=handoffs.filter(item=>item.assigneeId===n.staffId&&item.status==='ASSIGNED').length;const accepted=handoffs.filter(item=>item.assigneeId===n.staffId&&item.status==='ACCEPTED').length;const departments=n.coverageDepartmentIds.map(id=>data.departments.find(d=>d.departmentId===id)?.name??id).join(', ');return `<article class="entry"><div class="case-heading"><h3>${escape(n.name)}</h3><span class="badge">${n.enabled?'Account enabled':'Account disabled'}</span></div><small>${escape(n.staffId)} / Triage nurse</small><p>Awaiting acceptance: <strong>${assigned}</strong> / Accepted: <strong>${accepted}</strong></p><p>Coverage: ${escape(departments||'Not configured')}</p><small>Exotel: ${exotelNurses.includes(n.staffId)?'Available':'Unavailable'}</small></article>`;}).join('');
+ renderOverview();
 }
 async function refreshHandoffs(){if(!data)return;const [cases,duty]=await Promise.all([api('/escalations'),fetch('/exotel-handoff/availability').then(response=>response.ok?response.json():null).catch(()=>null)]);handoffs=cases;exotelNurses=duty?.available??[];renderHandoffs();notifyHandoffs(handoffs);$('call-status').textContent='Last refreshed '+new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})+' IST. Showing recorded handoffs only.';}
 function table(headers,rows){return '<table><thead><tr>'+headers.map(h=>'<th>'+escape(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(cell=>'<td>'+escape(cell)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';}
@@ -113,7 +114,80 @@ function renderRecentBookings(){
   card.append(reference);target.append(card);
  }
 }
-async function load(){data=await api('/staff/hospital');$('storage').textContent=data.hospital.name+' / PostgreSQL';$('auth').hidden=true;validationToken='';$('sync').disabled=true;$('metrics').innerHTML=[['Doctors',data.doctors.length],['Doctor slots',data.slots.length],['Sheet allocations',data.slots.filter(s=>s.booking_status==='booked').length],['App reservations',data.slots.filter(s=>s.application_status).length]].map(([name,value])=>`<div class="metric"><span>${name}</span><strong>${value}</strong></div>`).join('');const selected=$('department').value;$('department').innerHTML='<option value="">All departments</option>'+data.departments.map(d=>`<option value="${escape(d.departmentId)}">${escape(d.name)}</option>`).join('');$('department').value=selected;doctors();$('patient-list').innerHTML=table(['Patient ID','Name'],data.patients.map(p=>[p.patientId,p.name]));renderDirectory($('locations'),data.directory,data.departments);reservations();renderBookings();renderRecentBookings();status('');}
+function goView(name){const btn=document.querySelector(`.ds-sidebar [data-view="${name}"]`);if(btn)btn.click();}
+function renderOverview(){
+ const host=$('overview-dashboard');
+ if(!host||!data)return;
+ const slots=data.slots??[];
+ const departments=data.departments??[];
+ const doctors=data.doctors??[];
+ const nurses=data.nurses??[];
+ const bookings=(data.bookings??[]).slice().sort((a,b)=>(Date.parse(b.bookedAt||b.startsAt||0)||0)-(Date.parse(a.bookedAt||a.startsAt||0)||0)).slice(0,5);
+ const openCount=handoffs.filter(i=>i.status==='OPEN').length;
+ const assignedCount=handoffs.filter(i=>i.status==='ASSIGNED').length;
+ const acceptedCount=handoffs.filter(i=>i.status==='ACCEPTED').length;
+ const resolvedCount=handoffs.filter(i=>i.status==='RESOLVED').length;
+ const activeHandoffs=handoffs.filter(i=>i.status!=='RESOLVED').slice(0,4);
+
+ const deptRows=departments.map(dept=>{
+  const dDocs=doctors.filter(d=>d.departmentId===dept.departmentId).length;
+  const dSlots=slots.filter(s=>s.department_slug===dept.departmentId);
+  const dBooked=dSlots.filter(s=>s.booking_status==='booked'||s.application_status).length;
+  const dTotal=dSlots.length;
+  const pct=dTotal?Math.round((dBooked/dTotal)*100):0;
+  return `<div class="ov-dept-row"><div class="ov-dept-head"><strong>${escape(dept.name)}</strong><span>${dDocs} ${dDocs===1?'doctor':'doctors'} · ${dBooked} / ${dTotal} booked</span></div><div class="ov-bar"><i style="width:${pct}%"></i></div></div>`;
+ }).join('');
+
+ const handoffItems=activeHandoffs.length
+  ? activeHandoffs.map(i=>`<div class="ov-list-row"><div><strong>${escape(i.summary)}</strong><small>${escape(i.callId)} · ${escape(nurseName(i.assigneeId))}</small></div><span class="ov-pill ${i.status==='OPEN'?'is-sand':i.status==='ASSIGNED'?'is-slate':'is-sage'}">${escape(i.status==='OPEN'?'Waiting':i.status.toLowerCase())}</span></div>`).join('')
+  : '<p class="ov-empty">No pending handoffs right now.</p>';
+
+ const bookingItems=bookings.length
+  ? bookings.map(b=>`<div class="ov-list-row"><div><strong>${escape(b.doctorName??b.kind??'Appointment')}</strong><small>Patient ${escape(b.patientId)} · ${escape(b.department??'')} ${b.startsAt?'· '+escape(new Date(b.startsAt).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'}))+' IST':''}</small></div><span class="ov-pill ${b.status==='CONFIRMED'?'is-sage':b.status==='CANCELLED'?'is-rose':'is-sand'}">${escape(b.status)}</span></div>`).join('')
+  : '<p class="ov-empty">No appointments booked yet.</p>';
+
+ const nurseItems=nurses.length
+  ? nurses.map(n=>{
+   const load=handoffs.filter(i=>i.assigneeId===n.staffId&&i.status!=='RESOLVED').length;
+   const depts=(n.coverageDepartmentIds??[]).length;
+   return `<div class="ov-list-row"><div><strong>${escape(n.name)}</strong><small>${escape(n.staffId)} · ${depts} ${depts===1?'dept':'depts'} covered</small></div><span class="ov-pill ${load?'is-slate':''}">${load} active</span></div>`;
+  }).join('')
+  : '<p class="ov-empty">No nurses configured.</p>';
+
+ host.innerHTML=`
+  <div class="ov-grid">
+   <section class="ov-card">
+    <header class="ov-card-head"><div><small>CAPACITY</small><h3>Departments &amp; slots</h3></div><button type="button" class="ov-link" data-go-view="schedule">Availability →</button></header>
+    <div class="ov-dept-list">${deptRows||'<p class="ov-empty">No departments loaded.</p>'}</div>
+   </section>
+   <section class="ov-card">
+    <header class="ov-card-head"><div><small>LIVE QUEUE</small><h3>Handoffs</h3></div><button type="button" class="ov-link" data-go-view="calls">Open inbox →</button></header>
+    <div class="ov-mini-stats">
+     <div><span>Waiting</span><strong>${openCount}</strong></div>
+     <div><span>Assigned</span><strong>${assignedCount}</strong></div>
+     <div><span>Accepted</span><strong>${acceptedCount}</strong></div>
+     <div><span>Resolved</span><strong>${resolvedCount}</strong></div>
+    </div>
+    <div class="ov-list">${handoffItems}</div>
+   </section>
+   <section class="ov-card">
+    <header class="ov-card-head"><div><small>ACTIVITY</small><h3>Recent bookings</h3></div><button type="button" class="ov-link" data-go-view="reservations">All bookings →</button></header>
+    <div class="ov-list">${bookingItems}</div>
+   </section>
+   <section class="ov-card">
+    <header class="ov-card-head"><div><small>TEAM</small><h3>Triage nursing</h3></div><button type="button" class="ov-link" data-go-view="nursing">View team →</button></header>
+    <div class="ov-list">${nurseItems}</div>
+   </section>
+  </div>
+  <div class="ov-actions">
+   <button type="button" class="secondary" data-go-view="calls">Calls &amp; handoffs →</button>
+   <button type="button" class="secondary" data-go-view="schedule">Doctor availability →</button>
+   <button type="button" class="secondary" data-go-view="patients">Patient directory →</button>
+   <button type="button" class="secondary" data-go-view="directory">Hospital directory →</button>
+  </div>`;
+ host.querySelectorAll('[data-go-view]').forEach(btn=>btn.onclick=()=>goView(btn.dataset.goView));
+}
+async function load(){data=await api('/staff/hospital');$('storage').textContent=data.hospital.name+' / PostgreSQL';$('auth').hidden=true;validationToken='';$('sync').disabled=true;$('metrics').innerHTML=[['Doctors',data.doctors.length],['Doctor slots',data.slots.length],['Sheet allocations',data.slots.filter(s=>s.booking_status==='booked').length],['App reservations',data.slots.filter(s=>s.application_status).length]].map(([name,value])=>`<div class="metric"><span>${name}</span><strong>${value}</strong></div>`).join('');const selected=$('department').value;$('department').innerHTML='<option value="">All departments</option>'+data.departments.map(d=>`<option value="${escape(d.departmentId)}">${escape(d.name)}</option>`).join('');$('department').value=selected;doctors();$('patient-list').innerHTML=table(['Patient ID','Name'],data.patients.map(p=>[p.patientId,p.name]));renderDirectory($('locations'),data.directory,data.departments);reservations();renderBookings();renderRecentBookings();renderOverview();status('');}
 function safe(work){return async()=>{try{await work();}catch(error){status(error.message);}};}
 $('connect').onclick=safe(async()=>{sessionStorage.setItem('swagat1.supervisor',$('token').value.trim());await load();await refreshHandoffs();$('token').value='';});$('refresh').onclick=safe(async()=>{await load();await refreshHandoffs();});
 $('sign-out').onclick=()=>{sessionStorage.removeItem('swagat1.supervisor');location.reload();};

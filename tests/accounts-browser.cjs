@@ -97,6 +97,7 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await patient.getByLabel('Patient ID').fill(patientId);await patient.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await patient.getByRole('button',{name:'Sign in',exact:true}).click();await patient.locator('#auth-card').waitFor({state:'hidden'});
   await supervisor.setViewportSize({width:1440,height:1000});await supervisor.screenshot({path:path.resolve(__dirname,'../.local/accounts-supervisor.png'),fullPage:true});await patient.screenshot({path:path.resolve(__dirname,'../.local/accounts-patient.png'),fullPage:true});
   assert.equal(await nurse.locator('.ds-brand').getAttribute('href'),'/workspaces.html');
+  await nurse.setViewportSize({width:1440,height:1000});
   await nurse.locator('.ds-switch-account').click();
   await nurse.waitForURL(origin+'/workspaces.html#workspaces');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);

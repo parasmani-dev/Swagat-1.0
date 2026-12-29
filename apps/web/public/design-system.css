@@ -565,6 +565,43 @@ body[data-workspace=reception] .panel>h3,body[data-workspace=nurse] .panel>h3{fo
 #roster .roster-card{border-radius:14px;background:#fff;border:1px solid var(--border)}
 #roster .roster-card summary strong{font-family:var(--serif);font-weight:500;font-size:22px}
 
+/* Real-data Hospital Overview dashboard grid */
+.overview-dashboard{margin-top:20px;display:grid;gap:16px}
+.ov-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.ov-card{background:var(--surface-subtle);border:1px solid var(--border);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.ov-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--border)}
+.ov-card-head small{display:block;font:500 10px/1.3 var(--mono);letter-spacing:.08em;color:var(--muted);margin:0 0 4px}
+.ov-card-head h3{margin:0;font:500 20px/1.2 var(--serif);color:var(--ink)}
+.ov-link{min-height:30px!important;padding:4px 12px!important;font:500 11.5px/1 var(--mono)!important;background:#fff!important;color:var(--ink)!important;border:1px solid var(--border)!important;border-radius:999px!important;white-space:nowrap}
+.ov-link:hover{border-color:var(--ink)!important;opacity:1}
+.ov-dept-list{display:grid;gap:12px}
+.ov-dept-row{display:grid;gap:6px}
+.ov-dept-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.ov-dept-head strong{font:500 13.5px/1.3 var(--display);color:var(--ink)}
+.ov-dept-head span{font:11px/1.3 var(--mono);color:var(--muted);white-space:nowrap}
+.ov-bar{height:6px;border-radius:999px;background:#e6e3da;overflow:hidden}
+.ov-bar i{display:block;height:100%;border-radius:999px;background:var(--ink)}
+.ov-mini-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.ov-mini-stats>div{background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.ov-mini-stats span{display:block;font:10px/1.2 var(--mono);text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.ov-mini-stats strong{font:500 22px/1.1 var(--serif);color:var(--ink)}
+.ov-list{display:grid;gap:0}
+.ov-list-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #ece9e1}
+.ov-list-row:last-child{border-bottom:0;padding-bottom:0}
+.ov-list-row>div{min-width:0}
+.ov-list-row strong{display:block;font:500 13.5px/1.35 var(--display);color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-list-row small{display:block;font:11px/1.35 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
+.ov-pill{flex:none;white-space:nowrap;padding:4px 10px;border-radius:999px;font:500 10.5px/1 var(--mono);background:#fff;border:1px solid var(--border);color:var(--muted)}
+.ov-pill.is-sage{background:var(--cat-sage-bg);border-color:var(--cat-sage-border);color:var(--cat-sage)}
+.ov-pill.is-sand{background:var(--cat-sand-bg);border-color:var(--cat-sand-border);color:var(--cat-sand)}
+.ov-pill.is-slate{background:var(--cat-slate-bg);border-color:var(--cat-slate-border);color:var(--cat-slate)}
+.ov-pill.is-rose{background:var(--cat-rose-bg);border-color:var(--cat-rose-border);color:var(--cat-rose)}
+.ov-empty{margin:0;font:13.5px/1.5 var(--serif);color:var(--muted);font-style:italic}
+.ov-actions{display:flex;flex-wrap:wrap;gap:10px}
+.ov-actions button{background:#fff;color:var(--ink);border-color:var(--border)}
+.ov-actions button:hover{border-color:var(--ink);opacity:1}
+@media(max-width:960px){.ov-grid{grid-template-columns:1fr}.ov-mini-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
 /* Clean browser-calling card */
 .portal-calling{background:#fff;border:1px solid var(--border);border-radius:16px;box-shadow:0 1px 2px rgba(17,17,17,.035);margin:0 0 24px}
 .portal-calling-heading{padding:24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
