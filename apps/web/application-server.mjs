@@ -7,10 +7,11 @@ import {createBrowserVoice} from './browser-voice.mjs';
 import {callingConfiguration} from './voice-gateway.mjs';
 import {createExotelHandoff} from './exotel-handoff.mjs';
 import {createApplicationWhatsApp} from './whatsapp-runtime.mjs';
+import {createGoogleSchedulePull} from './google-schedule-sheet.mjs';
 
 const json=(response,status,body)=>response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(body));
 async function readJson(request){if(!request.headers['content-type']?.startsWith('application/json'))throw new AccountError(415,'JSON_REQUIRED','Send JSON.');let length=0;const chunks=[];for await(const chunk of request){length+=chunk.length;if(length>8192)throw new AccountError(413,'TOO_LARGE','Request is too large.');chunks.push(chunk);}try{const value=JSON.parse(Buffer.concat(chunks).toString());if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;}catch{throw new AccountError(400,'INVALID_JSON','Send a JSON object.');}}
-export async function startApplication({env=process.env,pool:testPool,clock}={}){
+export async function startApplication({env=process.env,pool:testPool,clock,googleFetch}={}){
  if(!testPool&&!env.DATABASE_URL)throw Error('Set DATABASE_URL for the account-backed application.');
  if(!env.APP_ORIGIN)throw Error('Set APP_ORIGIN to the deployed HTTPS application origin.');
  const origin=new URL(env.APP_ORIGIN);if(origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)throw Error('APP_ORIGIN must be an origin without credentials or a path.');
@@ -26,6 +27,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
  const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
+ const pullGoogleSchedule=createGoogleSchedulePull(env,{fetcher:googleFetch});
  let internal,server,browserVoice,whatsapp;
  const cookieName=local?'swagat_session':'__Host-swagat-session';
  const cookie=(token,expired=false)=>`${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired?0:3600}${local?'':'; Secure'}`;
@@ -56,12 +58,23 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
    try{
     if(path==='/webhooks/whatsapp'&&whatsapp)return await whatsapp.webhook(request,response);
     if(path==='/health'&&request.method==='GET'){await pool.query('SELECT 1');return json(response,200,{ok:true,service:'swagat-application',backendConfigured:true,calling:browserVoice.enabled?'deployed-voice':'placeholder'});}
-    if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',calling:browserVoice.enabled?'deployed-voice':'placeholder'});
+    if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',googleSchedulePull:Boolean(pullGoogleSchedule),calling:browserVoice.enabled?'deployed-voice':'placeholder'});
     if(path==='/patient-mode'&&request.method==='GET')return json(response,200,{authMode:'accounts',patientPin:false,profile:'care',diagnostics:true,mode:'postgres',...(clock||env.SWAGAT_DEMO_CLOCK?{referenceTime:new Date(clock?clock():Date.parse(env.SWAGAT_DEMO_CLOCK)).toISOString()}:{})});
     if(path==='/auth/config'&&request.method==='GET')return json(response,200,await accounts.config());
     if(path==='/index.html'&&request.method==='GET')return response.writeHead(302,{Location:'/patient'}).end();
     if(path==='/triage'&&request.method==='GET')return response.writeHead(302,{Location:'/nurse'}).end();
     const token=cookieToken(request),session=token?await accounts.context(token):null;
+    if(path==='/v1/staff/schedule/google-sheet'){
+     if(request.method!=='POST')return json(response,405,{message:'Method not allowed.'});
+     if(!session)throw new AccountError(401,'AUTH_REQUIRED','Sign in to continue.');
+     if(session.user.role!=='supervisor'||session.user.passwordChangeRequired)throw new AccountError(403,'FORBIDDEN','Supervisor access required.');
+     checkOrigin(request);
+     if(request.headers['x-csrf-token']!==session.csrfToken)throw new AccountError(403,'CSRF_REJECTED','Refresh the page and try again.');
+     if(!pullGoogleSchedule)throw new AccountError(503,'GOOGLE_SHEET_DISABLED','Google Sheets pull is not configured. Use CSV upload.');
+     await readJson(request);
+     await accounts.limit('google-sheet-pull:'+session.user.id,10);
+     return json(response,200,await pullGoogleSchedule());
+    }
     if(path.startsWith('/exotel-handoff/'))return await exotel.handle(path,request,response,session);
     if(path.startsWith('/browser-voice/'))return await browserVoice.handle(path,request,response,session);
     if(path==='/browser-voice-client.js'&&request.method==='GET'&&browserVoiceClient)return response.writeHead(200,{'content-type':'text/javascript; charset=utf-8'}).end(browserVoiceClient);
