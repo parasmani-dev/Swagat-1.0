@@ -473,6 +473,7 @@ class LocalVoiceTests(unittest.TestCase):
                 ws.receive_json()
                 first_reply = receive_turn(ws)
                 self.assertEqual(first_reply['action'], 'urgent')
+                self.assertIn('call emergency services immediately. Do not wait for a callback', first_reply['text'])
                 self.assertIn('I’ve asked our staff to help right away.', first_reply['text'])
                 self.assertIn('an emergency physician at the nearest Emergency Department', first_reply['text'])
                 for expected in ('an emergency physician at the nearest Emergency Department', 'emergency physician'):

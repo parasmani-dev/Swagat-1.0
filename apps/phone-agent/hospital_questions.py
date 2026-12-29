@@ -266,9 +266,9 @@ class HospitalQuestions:
             category = visit_category(text) or call.visit_context
             if category == 'chest_review':
                 return localized(lang,
-                                 'For chest pain now, call emergency services for care from an emergency physician at the nearest Emergency Department. If it has stopped, contact primary care promptly.',
-                                 'अगर अभी सीने में दर्द है, स्थानीय आपातकालीन सेवा को कॉल करें और नज़दीकी इमरजेंसी विभाग से मदद लें। अगर दर्द रुक गया है, जल्द सामान्य चिकित्सक से बात करें।',
-                                 'Agar abhi chest pain hai, local emergency services ko call karein aur nearest Emergency Department ke doctor se help lein. Agar ruk gaya hai, jaldi primary care doctor se baat karein.')
+                                 'If you have chest pain now, call emergency services immediately. Do not wait for a callback from hospital staff. Seek care from an emergency physician at the nearest Emergency Department. If it has stopped, contact primary care promptly.',
+                                 'अगर अभी सीने में दर्द है, तो तुरंत स्थानीय आपातकालीन सेवा को कॉल करें। अस्पताल के स्टाफ के वापस कॉल करने का इंतज़ार न करें। नज़दीकी इमरजेंसी विभाग से मदद लें। अगर दर्द रुक गया है, जल्द सामान्य चिकित्सक से बात करें।',
+                                 'Agar abhi chest pain hai, turant local emergency services ko call karein. Hospital staff ke callback ka intezaar na karein. Nearest Emergency Department ke doctor se help lein. Agar dard ruk gaya hai, jaldi primary care doctor se baat karein.')
             if category == 'fracture':
                 return localized(lang,
                                  'An orthopedic doctor treats fractures. If this injury is new and hasn’t been assessed, seek urgent in-person care.',
