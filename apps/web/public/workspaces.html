@@ -15,6 +15,8 @@
 <script type="module" src="/welcome-motion.js"></script>
 <link rel="stylesheet" href="/care-feed.css?v=feed-spacing">
 <script type="module" src="/care-feed.js?v=smooth-transition"></script>
+<link rel="stylesheet" href="/footer-terminal.css?v=crt-footer-4">
+<script type="module" src="/footer-terminal.js?v=crt-footer-4"></script>
 </head>
 <body class="welcome">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -344,8 +346,9 @@
 </section>
 </main>
 <footer class="welcome-footer">
-<div>
-<a class="brand" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="butt" width="18" height="18" aria-hidden="true" style="vertical-align:-3px;margin-right:6px"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg>swagat.</a>
+<div class="footer-main">
+<div class="footer-brand-col">
+<a class="brand" href="/"><span class="footer-brand-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="butt"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg></span>swagat.</a>
 <p>A warmer welcome. A clearer next step.</p>
 <nav aria-label="Footer navigation">
 <a href="#features">Features</a>
@@ -353,11 +356,57 @@
 <a href="#workspaces">Workspaces</a>
 <a href="/patient">Patient portal ↗</a>
 </nav>
+<span class="footer-preview-note"><span class="footer-preview-dot" aria-hidden="true"></span>Interactive channel preview</span>
 </div>
-<div class="footer-bottom">
-<span>Swagat Care Hospital</span>
-<span>Local preview · Fictional hospital records</span>
-<a href="#main">Back to top ↑</a>
+<div class="footer-terminal-col">
+<section class="sw-terminal" aria-label="Interactive Swagat channel preview terminal">
+<div class="sw-chassis-header" aria-hidden="true">
+<span class="sw-chassis-id">SWG-01</span>
+<span class="sw-led" id="sw-status-led"></span>
+</div>
+<div class="sw-crt-bezel">
+<div class="sw-crt-screen" id="sw-crt-screen">
+<canvas class="sw-scope-canvas" id="sw-scope-canvas" aria-hidden="true"></canvas>
+<div class="sw-scanlines" aria-hidden="true"></div>
+<div class="sw-glass" aria-hidden="true"></div>
+<div class="sw-hud">
+<div class="sw-hud-top">
+<span id="sw-hud-node">PORTAL</span>
+<span id="sw-hud-code">CH-01</span>
+</div>
+<div class="sw-hud-mid">
+<div class="sw-metric-value"><span id="sw-hud-pct">64</span><span class="sw-metric-unit">%</span></div>
+<div class="sw-metric-status" id="sw-hud-status">ACTIVITY · READY / PREVIEW</div>
+</div>
+<div class="sw-hud-bottom">
+<div class="sw-stat">
+<span class="sw-stat-label" id="sw-stat-mode-label">RESPONSE</span>
+<span class="sw-stat-val"><span id="sw-hud-resp">16</span><span class="sw-stat-unit">MS</span></span>
+</div>
+<div class="sw-stat right">
+<span class="sw-stat-label">DRIFT</span>
+<span class="sw-stat-val"><span id="sw-hud-drift">0</span><span class="sw-stat-unit">%</span></span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="sw-dial-section">
+<div class="sw-knob-well">
+<div class="sw-knob-shadow" aria-hidden="true"></div>
+<div class="sw-knob" id="sw-knob" role="slider" tabindex="0" aria-label="Channel Selector" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1" aria-valuetext="PORTAL">
+<div class="sw-knob-rotor" id="sw-knob-rotor"><span class="sw-knob-dot"></span></div>
+</div>
+</div>
+<span class="sw-dial-label">CHANNEL DIAL</span>
+</div>
+<div class="sw-mode-stack" role="group" aria-label="Preview view">
+<button class="sw-mode-btn is-active" type="button" data-mode="flow" aria-pressed="true">FLOW</button>
+<button class="sw-mode-btn" type="button" data-mode="queue" aria-pressed="false">QUEUE</button>
+<button class="sw-mode-btn" type="button" data-mode="sync" aria-pressed="false">SYNC</button>
+</div>
+</section>
+</div>
 </div>
 </footer>
 </body>
