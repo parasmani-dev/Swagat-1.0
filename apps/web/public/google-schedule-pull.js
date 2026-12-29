@@ -9,6 +9,12 @@ export async function installGoogleSchedulePull() {
   if (!download || !input || !validate || !sync) return;
   try {
     const config = await accountRequest('/frontend-config');
+    if (config.googleScheduleAutoSyncMisconfigured) {
+      const notice = document.createElement('p');
+      notice.setAttribute('role', 'status');
+      notice.textContent = 'Google Sheets auto-sync is disabled. Check the missing or invalid settings in the Render startup logs.';
+      download.before(notice);
+    }
     if (!config.googleSchedulePull) return;
   } catch { return; }
 
