@@ -505,7 +505,7 @@ body.is-auth .ds-content,.is-auth .ds-content{max-width:900px;margin:0 auto}
 .brand .mark svg{display:block;width:22px;height:22px}
 
 /* Hide auth forms and workspace views while session check / role switch is in progress */
-html.session-pending #auth,html.session-pending #auth-card,html.session-pending #nurse-auth,html.session-pending .view,html.session-pending #appointments{display:none!important}
+html.session-pending #auth,html.session-pending #auth-card,html.session-pending #nurse-auth,html.session-pending #nurse-token,html.session-pending #nurse-connect,html.session-pending #nurse-clear,html.session-pending #sign-out,html.session-pending .ds-sidebar nav,html.session-pending .view,html.session-pending #appointments{display:none!important}
 
 /* Unified minimalist pattern for Supervisor (Reception) & Nurse (Care Team) pages */
 body[data-workspace=reception] .ds-content .heading small,body[data-workspace=nurse] .ds-content .heading small{font:500 10.5px/1.3 var(--mono);letter-spacing:.08em;color:var(--muted)}
