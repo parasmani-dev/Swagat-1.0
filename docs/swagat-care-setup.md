@@ -57,7 +57,21 @@ The browser and Exotel agents currently run on teammates' machines. Their full c
 4. Export the complete Google Sheet as CSV. Upload, Validate, inspect the counts, then Sync validated changes.
 5. Refresh the patient/voice API availability. For example, allocate `DOC-011-2026-12-28-0900` to `200002`: that scan slot disappears from available diagnostic options for Neel. Allocate `DOC-001-2026-12-28-0900` to `200003`: Dr. Ananya Sharma's 09:00 consultation is unavailable and 09:30 remains available if unreserved.
 
-This is manual CSV export/import, not Google polling or OAuth. Allocation state persists on the existing canonical `swagat_slots` row. Staff-entered external bookings block availability but are not app-created appointments, consent records or notification sends. The CSV includes external allocations; the dashboard separately shows app reservation status. Use the app's existing cancellation/replacement flow for app appointments.
+Allocation state persists on the existing canonical `swagat_slots` row. Staff-entered external bookings block availability but are not app-created appointments, consent records or notification sends. The CSV includes external allocations; the dashboard separately shows app reservation status. Use the app's existing cancellation/replacement flow for app appointments.
+
+#### Pull from a private Google Sheet on Render
+
+Enable the Google Sheets API in your Google Cloud project. Create a service account and share only the allocation spreadsheet with its email as **Viewer**. Set these environment variables on the account-backed Swagat web service in Render:
+
+- `SWAGAT_GOOGLE_SHEET_ID` = `1UMzLJjxqQf4Juk3nur6CjwO1seYC6TKO5B39e4jGvRM`
+- `SWAGAT_GOOGLE_SHEET_GID` = `1496706560`
+- `SWAGAT_GOOGLE_SERVICE_ACCOUNT_JSON` = the complete service-account key JSON, stored as a server-side secret.
+
+In Reception, open **Doctor availability → Pull from Google Sheets → Validate → Sync**. Pull and Validate leave bookings and allocations unchanged. Review the change count before Sync. The sheet is a full roster snapshot, so existing sheet allocations omitted from it can be released. Keep existing allocations in the sheet unless you intend to release them. A pull pads times displayed as `9:00` to `09:00` and treats `unavailable` with no patient ID as `blocked`. Other roster fields must match the canonical roster. Remove all three environment variables and redeploy to hide the pull button. CSV upload stays available.
+
+For no-click sync, also set `SWAGAT_GOOGLE_SHEET_AUTO_SYNC=true` and optionally `SWAGAT_GOOGLE_SHEET_POLL_SECONDS=30` (15–3600). After deploying, wait for the Reception status to show auto-sync is active. The first successful read establishes a baseline and writes no allocations. Subsequent polls compare each row’s status and patient ID to the saved baseline. Only changed rows can update PostgreSQL, and a stale poll cannot undo a newer poll. Set the flag to `false` and redeploy to stop automatic writes.
+
+For example, change an available row to `unavailable` and leave `patient_id` blank. After the next successful poll, Reception shows it as blocked, an open consultation slot picker refreshes, and new agent lookups exclude it. If any edited row conflicts with an app reservation or another validation rule, the entire pending batch is held and Reception shows the failure code. Correct the sheet and the worker will retry on the next poll. An option already read aloud can become stale, so the booking API rechecks it at confirmation.
 
 Validation rejects incomplete/duplicate files, changed roster fields, unknown patients and overlapping patient allocations. Sync rechecks a snapshot token and locks canonical slots in the same order as booking. Consultation booking, consultation rescheduling, diagnostic booking and review rescheduling all check the allocation state under a slot lock. Existing PostgreSQL reservation uniqueness, ownership, confirmation, report approval and idempotency mechanisms remain in place. A race has one successful writer; stale requests must refresh and validate again.
 

@@ -1,4 +1,5 @@
 import {api,loadAppointments} from './pin.js';
+import {watchScheduleAvailability} from './schedule-availability-watch.js';
 
 const form=document.querySelector('#book-consultation');
 const department=document.querySelector('#booking-department');
@@ -10,6 +11,8 @@ const confirmBooking=document.querySelector('#confirm-booking');
 let selectionVersion=0;
 let selectedSlot=null;
 let bookingKey=null;
+let hasResults=false;
+let readingSlots=false;
 
 const format=iso=>new Date(iso).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
 function progress(index){document.querySelectorAll('.booking-progress li').forEach((step,i)=>{step.classList.toggle('is-complete',i<index);if(i===index)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');});}
@@ -24,6 +27,7 @@ function clearSelection(){
  selectionVersion++;
  selectedSlot=null;
  bookingKey=null;
+ hasResults=false;
  review.hidden=true;
  slots.replaceChildren();
  progress(0);
@@ -67,16 +71,21 @@ function showReview(row){
 form.onsubmit=event=>event.preventDefault();
 department.onchange=loadDoctors;
 doctor.onchange=clearSelection;
-find.onclick=async()=>{
- if(!form.reportValidity())return;
+async function loadSlots(keepDate=false){
+ if(readingSlots||!form.reportValidity())return false;
+ readingSlots=true;
+ const chosenDate=keepDate?slots.querySelector('.booking-date[aria-pressed="true"]')?.dataset.date:null;
  const version=selectionVersion;
  find.disabled=true;
  review.hidden=true;
+ selectedSlot=null;
+ bookingKey=null;
  slots.removeAttribute('role');
  slots.textContent='Loading available times…';
  try{
   const rows=await api('/slots?doctorId='+encodeURIComponent(doctor.value));
   if(version!==selectionVersion)return;
+  hasResults=true;
   slots.replaceChildren();
   if(!rows.length){const empty=document.createElement('div');empty.className='booking-empty';empty.textContent='No available appointments for this doctor. Try another doctor or check again later.';slots.append(empty);progress(0);return;}
   progress(1);
@@ -88,6 +97,7 @@ find.onclick=async()=>{
   const day=document.createElement('section');day.className='booking-day';day.hidden=true;slots.append(day);
   for(const [date,daySlots] of Object.entries(groups)){
    const dateButton=document.createElement('button');dateButton.type='button';dateButton.className='booking-date';
+   dateButton.dataset.date=date;
    dateButton.setAttribute('aria-label',date+' · '+daySlots.length+' available times');dateButton.setAttribute('aria-pressed','false');
    for(const [className,text] of [['date-weekday',new Date(daySlots[0].startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',weekday:'short'})],['date-number',new Date(daySlots[0].startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric'})],['date-month',new Date(daySlots[0].startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',month:'short',year:'numeric'})],['date-count',daySlots.length+' times']]){const part=document.createElement('span');part.className=className;part.textContent=text;dateButton.append(part);}
    dateButton.onclick=()=>{
@@ -113,9 +123,17 @@ find.onclick=async()=>{
     for(const [period,{group,count}] of periods)group.querySelector('summary').textContent=period+' · '+count+' available times';
    };
    dates.append(dateButton);
+   if(chosenDate===date)dateButton.click();
   }
- }catch(error){if(version===selectionVersion)showError(error);}finally{find.disabled=false;}
-};
+ }catch(error){if(version===selectionVersion)showError(error);return false;}
+ finally{readingSlots=false;syncFindButton();}
+}
+find.onclick=()=>loadSlots();
+void watchScheduleAvailability({onChange:()=>{
+ if(!hasResults)return true;
+ if(readingSlots||confirmBooking.disabled)return false;
+ return loadSlots(true);
+}});
 document.querySelector('#change-booking').onclick=()=>{review.hidden=true;selectedSlot=null;bookingKey=null;progress(1);slots.querySelectorAll('.slot').forEach(choice=>choice.setAttribute('aria-pressed','false'));};
 confirmBooking.onclick=async()=>{
  if(!selectedSlot)return;
@@ -124,6 +142,7 @@ confirmBooking.onclick=async()=>{
  try{
   await api('/appointments',{method:'POST',body:{slotId:row.slotId,confirmedByPatient:true},headers:{'idempotency-key':bookingKey}});
   review.hidden=true;selectedSlot=null;bookingKey=null;
+  hasResults=false;
   slots.textContent='Appointment confirmed. You can view it below.';
   progress(3);
   await loadAppointments();
