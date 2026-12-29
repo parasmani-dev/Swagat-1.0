@@ -56,15 +56,38 @@ export async function mountAccountAuth({role,container,onSession}){
  }
  window.swagatCsrf=result.csrfToken;
  if(result.user.role!==role){
-  try{
-   await accountRequest('/auth/logout',{method:'POST',body:{}});
-   window.swagatCsrf=null;window.swagatAccountUser=null;
-   for(const key of ['swagat.reception.view','swagat1.supervisor','swagat1.nurse.accessToken'])sessionStorage.removeItem(key);
-   render();
-   container.querySelector('.ds-description').textContent='Sign in with your '+roleName+' credentials to continue.';
-  }catch(error){
-   container.replaceChildren();const message=document.createElement('p');message.setAttribute('role','alert');message.textContent='Could not switch workspaces. Refresh to try again. '+error.message;container.append(message);
-  }
+  container.hidden=false;
+  container.replaceChildren();
+  const heading=document.createElement('h2');
+  heading.className='ds-auth-heading';
+  heading.textContent='Switch workspaces?';
+  const description=document.createElement('p');
+  description.className='ds-description';
+  description.textContent='Sign out of your current workspace to sign in as '+(role==='supervisor'?'a supervisor':'a '+roleName)+'.';
+  const confirm=document.createElement('button');
+  confirm.type='button';
+  confirm.textContent='Sign out and continue';
+  const keepSession=document.createElement('a');
+  keepSession.className='ds-button secondary';
+  keepSession.href={patient:'/patient',supervisor:'/reception',triage:'/nurse'}[result.user.role];
+  keepSession.textContent='Return to current workspace';
+  const message=document.createElement('p');
+  message.setAttribute('role','alert');
+  confirm.onclick=async()=>{
+   confirm.disabled=true;
+   message.textContent='';
+   try{
+    await accountRequest('/auth/logout',{method:'POST',body:{}});
+    window.swagatCsrf=null;window.swagatAccountUser=null;
+    for(const key of ['swagat.reception.view','swagat1.supervisor','swagat1.nurse.accessToken'])sessionStorage.removeItem(key);
+    render();
+    container.querySelector('input')?.focus();
+   }catch(error){
+    message.textContent='Could not switch workspaces. '+error.message;
+    confirm.disabled=false;
+   }
+  };
+  container.append(heading,description,confirm,keepSession,message);
   return true;
  }
  window.swagatAccountUser=result.user;

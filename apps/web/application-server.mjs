@@ -72,8 +72,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
       :{...config.browser,message:'Sign in to an eligible patient account to use browser calling.'};
      return json(response,200,config);
     }
-    // Serve the requested workspace shell. Its auth controller ends a different
-    // role's session through the CSRF-protected logout before showing sign-in.
+    // Serve the workspace shell so the user can confirm a role switch.
     // Private API authorization remains enforced below and by the API server.
     if(path==='/hospital-directory'&&request.method==='GET'){
      const {hospitalFixture}=await import('../api/hospital/synthetic-fixtures.mjs');
@@ -98,7 +97,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
        COALESCE(pr.allergies,'') AS allergies,COALESCE(pr.chronic_conditions,'') AS "chronicConditions",
        COALESCE(pr.current_medications,'') AS "currentMedications",COALESCE(pr.past_surgeries,'') AS "pastSurgeries",
        COALESCE(pr.insurance_provider,'') AS "insuranceProvider",COALESCE(pr.insurance_policy_number,'') AS "insurancePolicyNumber",
-       COALESCE(pr.abha_id,'') AS "abhaId",COALESCE(pr.sms_opt_in,false) AS "smsOptIn",pr.updated_at AS "updatedAt"
+       COALESCE(pr.abha_id,'') AS "abhaId",p.sms_opt_in AS "smsOptIn",pr.updated_at AS "updatedAt"
        FROM swagat_patients p LEFT JOIN swagat_patient_profiles pr ON pr.patient_id=p.patient_id WHERE p.patient_id=$1`,[session.user.patientId]);
       const row=rows[0]??{};
       if(row.heightCm!=null)row.heightCm=Number(row.heightCm);
@@ -109,6 +108,9 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
      checkOrigin(request);
      if(request.headers['x-csrf-token']!==session.csrfToken)throw new AccountError(403,'CSRF_REJECTED','Refresh the page and try again.');
      const body=await readJson(request);
+     for(const key of ['smsOptIn','whatsappOptIn']){
+      if(Object.hasOwn(body,key)&&typeof body[key]!=='boolean')throw new AccountError(400,'INVALID_PROFILE','Choose a valid notification preference.');
+     }
      const email=cleanText(body.email,120);
      if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new AccountError(400,'INVALID_EMAIL','Enter a valid email address.');
      const preferredLanguage=languages.includes(body.preferredLanguage)?body.preferredLanguage:'English';
@@ -121,13 +123,16 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
      const db=await pool.connect();
      try{
       await db.query('BEGIN');
-      await db.query('UPDATE swagat_patients SET whatsapp_opt_in=$2 WHERE patient_id=$1',[session.user.patientId,Boolean(body.whatsappOptIn)]);
+      if(Object.hasOwn(body,'smsOptIn')||Object.hasOwn(body,'whatsappOptIn')){
+       await db.query('UPDATE swagat_patients SET whatsapp_opt_in=COALESCE($2,whatsapp_opt_in),sms_opt_in=COALESCE($3,sms_opt_in) WHERE patient_id=$1',
+        [session.user.patientId,body.whatsappOptIn??null,body.smsOptIn??null]);
+      }
       await db.query(`INSERT INTO swagat_patient_profiles(
        patient_id,email,preferred_language,address_line,city,state,postal_code,
        emergency_contact_name,emergency_contact_relation,emergency_contact_phone,
        blood_group,height_cm,weight_kg,allergies,chronic_conditions,current_medications,past_surgeries,
-       insurance_provider,insurance_policy_number,abha_id,sms_opt_in,updated_at
-      ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now())
+       insurance_provider,insurance_policy_number,abha_id,updated_at
+      ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now())
       ON CONFLICT(patient_id) DO UPDATE SET
        email=EXCLUDED.email,preferred_language=EXCLUDED.preferred_language,address_line=EXCLUDED.address_line,
        city=EXCLUDED.city,state=EXCLUDED.state,postal_code=EXCLUDED.postal_code,
@@ -137,13 +142,13 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
        chronic_conditions=EXCLUDED.chronic_conditions,current_medications=EXCLUDED.current_medications,
        past_surgeries=EXCLUDED.past_surgeries,insurance_provider=EXCLUDED.insurance_provider,
        insurance_policy_number=EXCLUDED.insurance_policy_number,abha_id=EXCLUDED.abha_id,
-       sms_opt_in=EXCLUDED.sms_opt_in,updated_at=now()`,
+       updated_at=now()`,
       [session.user.patientId,email,preferredLanguage,cleanText(body.addressLine,200),cleanText(body.city,80),
        cleanText(body.state,80),cleanText(body.postalCode,20),cleanText(body.emergencyContactName,120),
        emergencyContactRelation,emergencyContactPhone,bloodGroup,heightCm,weightKg,
        cleanText(body.allergies,400),cleanText(body.chronicConditions,400),cleanText(body.currentMedications,400),
        cleanText(body.pastSurgeries,400),cleanText(body.insuranceProvider,120),cleanText(body.insurancePolicyNumber,80),
-       cleanText(body.abhaId,40),Boolean(body.smsOptIn)]);
+       cleanText(body.abhaId,40)]);
       await db.query('COMMIT');
      }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
      return json(response,200,await readProfile());

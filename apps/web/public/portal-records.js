@@ -304,13 +304,17 @@ function renderProfileEditor(container, initial, { activeSection = null, feedbac
     statusEl.className = 'profile-save-status';
     statusEl.textContent = 'Saving…';
     try {
+      const payload = profilePayloadFrom(initial, overrides);
+      for (const key of ['smsOptIn', 'whatsappOptIn']) {
+        if (!Object.hasOwn(overrides, key)) delete payload[key];
+      }
       const response = await fetch('/auth/profile', {
         method: 'PUT',
         headers: {
           'content-type': 'application/json',
           ...(window.swagatCsrf ? { 'x-csrf-token': window.swagatCsrf } : {}),
         },
-        body: JSON.stringify(profilePayloadFrom(initial, overrides)),
+        body: JSON.stringify(payload),
       });
       const updated = await response.json();
       if (!response.ok) throw Error(updated.message || 'Could not save changes.');

@@ -19,6 +19,5 @@ CREATE TABLE IF NOT EXISTS swagat_patient_profiles (
   insurance_provider text NOT NULL DEFAULT '',
   insurance_policy_number text NOT NULL DEFAULT '',
   abha_id text NOT NULL DEFAULT '',
-  sms_opt_in boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
