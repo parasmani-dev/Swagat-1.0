@@ -1,4 +1,5 @@
 """Retrieve public facts for local voice answers and provide safe offline fallbacks."""
+import asyncio
 from datetime import date
 import os
 import re
@@ -94,7 +95,7 @@ class HospitalQuestions:
         context = {'topic': topic, 'department': (self.department or {}).get('name')}
         prior = self.history[-3:]
         self.history = prior + [context]
-        if (not self.writer or call.closed or re.search(r'(?:\d[\s.-]*){5,}|@|patient id|मरीज आईडी', text, re.I)
+        if (topic == 'availability' or not self.writer or call.closed or re.search(r'(?:\d[\s.-]*){5,}|@|patient id|मरीज आईडी', text, re.I)
                 or sum(word in NUMBER_WORDS for word in normalized(text).split()) >= 3):
             return fallback
         return await self.writer.frame(question=text[:500], language=call.language, topic=topic,
@@ -111,8 +112,13 @@ class HospitalQuestions:
             self.pending_availability = {'doctorId': decision.get('doctorId'), 'departmentId': decision.get('departmentId')}
             return localized(lang, 'Which date should I check?', 'किस तारीख को देखूँ?', 'Kaunsi date check karun?')
         doctor_record = decision.get('doctorRecord')
-        doctors = [doctor_record] if doctor_record else await call.api.request('/directory/doctors')
-        departments = [] if doctor_record else await call.api.request('/directory/departments')
+        if doctor_record:
+            doctors, departments = [doctor_record], []
+        else:
+            doctors, departments = await asyncio.gather(
+                call.api.request('/directory/doctors'),
+                call.api.request('/directory/departments'),
+            )
         department = department_for(text, departments)
         if not department and decision.get('departmentId'):
             department = next((d for d in departments if d['departmentId'] == decision['departmentId']), None)

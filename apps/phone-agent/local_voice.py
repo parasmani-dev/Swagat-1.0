@@ -863,7 +863,7 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
         booking_model.conversation = conversation
         memory = questions.memory
         directory_doctors, directory_departments = [], []
-        review_change = ReviewChange()
+        review_change = ReviewChange(account_call_id=call_id if deployment else None)
         pending_imaging = None
         scan_step = None
         scan_day = None
@@ -1041,6 +1041,11 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
 
         async def send_reply(text, turn_timing=None):
             nonlocal synthesis, reply_number, awaiting_playback
+            if deployment and conversation.state in {'id', 'pin'}:
+                await ws.send_json({'type': 'session_ended',
+                                    'message': 'Start a new call from your signed-in patient account to continue.'})
+                await ws.close(code=1008)
+                return
             if conversation.state == 'pin':
                 await ws.send_json({'type': 'pin_required', 'text': text})
                 return
@@ -1137,8 +1142,12 @@ def create_app(model, speech, api, *, clock=lambda: datetime.now(HOSPITAL_TIME),
                     await ws.send_json({'type': 'error', 'message': 'No speech was recognized. Speak clearly and try again.'})
                     return
                 prior_state = conversation.state
-                if not deployment:
-                    await ws.send_json({"type": "transcript", "text": diagnostic_transcript(text, conversation.state)})
+                if prior_state == 'pin':
+                    display_text = '[Private PIN hidden]'
+                else:
+                    display_state = 'history' if deployment and prior_state != 'id' else prior_state
+                    display_text = diagnostic_transcript(text, display_state)
+                await ws.send_json({'type': 'transcript', 'text': display_text})
                 original_text = text
                 followup = staff_decline_followup(text, after_handoff=prior_state == 'handoff')
                 if followup is not None:

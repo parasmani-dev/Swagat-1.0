@@ -322,6 +322,9 @@ async function startCall() {
                 if (message.type === 'transcript') {
                     document.querySelector('#transcript-panel').hidden = false;
                     document.querySelector('#transcript').textContent = message.text;
+                } else if (message.type === 'session_ended') {
+                    cleanup();
+                    error.textContent = message.message;
                 } else if (message.type === 'pin_required') {
                     busy = false; privateEntry(true); show('Enter your private PIN'); reply.textContent = message.text;
                     document.querySelector('#flow-state').textContent = 'Stage: private PIN verification';
