@@ -1,1 +1,16 @@
-{"name":"Swagat patient portal","short_name":"Swagat","start_url":"/","display":"standalone","theme_color":"#000000","background_color":"#f6f8fb","icons":[{"src":"/swagat-icon.svg","type":"image/svg+xml","sizes":"any","purpose":"any"}]}
+{
+  "id": "/",
+  "name": "Swagat",
+  "short_name": "Swagat",
+  "description": "Appointments, hospital reception, and care team workspaces.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#000000",
+  "background_color": "#f6f8fb",
+  "icons": [
+    { "src": "/pwa-icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "/pwa-icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "/swagat-icon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any" }
+  ]
+}
