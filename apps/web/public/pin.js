@@ -1,3 +1,4 @@
+import {mountPatientNotifications} from './patient-notifications.js';
 const apiOrigin = window.SWAGAT_API_ORIGIN || '/patient-api';
 const status = document.querySelector('#status');
 let session;
@@ -232,7 +233,7 @@ fetch('/patient-mode').then(response => response.json()).then(async mode => {
     referenceTime=mode.referenceTime?Date.parse(mode.referenceTime):null;
     diagnostics=true;
     const {mountAccountAuth}=await import('./account-auth.js');
-    await mountAccountAuth({role:'patient',container:auth,onSession:async user=>{session={patientId:user.patientId};auth.hidden=true;signOut.hidden=false;await Promise.all([loadAppointments(),import("./portal-records.js").then(module=>module.loadPatientRecord())]);}});
+    await mountAccountAuth({role:'patient',container:auth,onSession:async user=>{session={patientId:user.patientId};auth.hidden=true;signOut.hidden=false;await Promise.all([loadAppointments(),mountPatientNotifications(api),import("./portal-records.js").then(module=>module.loadPatientRecord())]);}});
     return;
   }
   pinMode = mode.patientPin;

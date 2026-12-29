@@ -43,7 +43,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
   if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
   await new Promise((resolve,reject)=>{internal.once('error',reject);internal.listen(0,'127.0.0.1',resolve);});
   const apiOrigin='http://127.0.0.1:'+internal.address().port;
-  whatsapp=createApplicationWhatsApp({env,apiOrigin,serviceToken});
+  whatsapp=createApplicationWhatsApp({env,apiOrigin,serviceToken,pool});
   browserVoice=createBrowserVoice({env,accounts,apiOrigin,serviceToken,origin,readJson,json});
   const phoneNumber=env.SWAGAT_RECEPTION_PHONE??'080 4027 0332';
   const web=createWebHandler({patientApiOrigin:apiOrigin,phoneNumber,environment:'production',
