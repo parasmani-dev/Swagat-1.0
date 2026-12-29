@@ -1,0 +1,129 @@
+.section.care-feed { --feed-accent: #827457; padding-top: clamp(30px, 4vw, 56px); }
+.care-feed-layout {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  gap: clamp(48px, 8vw, 110px);
+}
+.care-feed-events {
+  display: grid;
+  gap: clamp(36px, 10vh, 96px);
+  margin: 0;
+  list-style: none;
+  padding: 0 0 clamp(80px, 18vh, 170px);
+}
+.care-feed-events li, .care-feed-summary {
+  border: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+  border-radius: 16px;
+  padding: clamp(18px, 3vw, 34px);
+  background: var(--paper, #fdfcfa);
+}
+.care-feed.is-enhanced li:not(.is-current) { opacity: .62; }
+.care-feed-events li.is-current { border-color: var(--feed-accent); }
+.care-feed-events p, .care-feed-summary p { margin: 8px 0 0; }
+.care-feed > .section-intro > p { max-width: none; white-space: nowrap; }
+.care-feed-summary { position: sticky; top: clamp(84px, 19vh, 170px); }
+.care-feed-summary h3 { margin: 8px 0 0; font-size: clamp(21px, 3vw, 32px); }
+.care-feed-connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .care-feed-events li { transition: opacity .38s ease, border-color .38s ease; }
+}
+@media (max-width: 700px) {
+  .care-feed > .section-intro > p { white-space: normal; }
+  .care-feed-layout { grid-template-columns: 1fr; gap: 18px; }
+  .care-feed-summary { grid-row: 1; top: 62px; z-index: 1; }
+  .care-feed-events { gap: 24px; padding-bottom: 48px; }
+  .care-feed-connector { display: none; }
+}
+
+.care-feed-facts { margin: 4px 0 0; }
+.care-feed-facts > div {
+  display: grid;
+  grid-template-columns: minmax(95px, .42fr) 1fr;
+  gap: 14px;
+  padding-block: 12px;
+  border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+.care-feed-facts dt { font-size: .85rem; font-weight: 600; }
+.care-feed-facts dd { margin: 0; line-height: 1.45; }
+
+.care-feed-events li {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  column-gap: 16px;
+  box-shadow: 0 8px 22px #171b1610;
+}
+.care-feed-events strong { align-self: center; font-size: 1.06rem; }
+.care-feed-events p { grid-column: 2; }
+.care-feed-icon {
+  display: grid;
+  grid-row: span 2;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  color: #fff;
+  background: #415e73;
+}
+.care-feed-icon svg { width: 22px; height: 22px; }
+[data-icon="nursing"] .care-feed-icon { background: #81565c; }
+[data-icon="calling"] .care-feed-icon { background: #765e3a; }
+[data-icon="calls"] .care-feed-icon { background: #5e5478; }
+[data-icon="chat"] .care-feed-icon { background: #3a6953; }
+
+.care-feed-summary {
+  box-shadow: 0 16px 40px #171b1615;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--feed-accent, #81947c) 11%, transparent), transparent 42%),
+    var(--paper, #fdfcfa);
+}
+.care-summary-heading {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+}
+.care-summary-icon {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--feed-accent, #81947c) 15%, white);
+  color: var(--feed-accent, #657b60);
+  font-size: 25px;
+}
+.care-summary-icon .care-feed-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  color: var(--feed-accent, #657b60);
+  background: transparent;
+}
+.care-summary-icon .care-feed-icon svg { width: 25px; height: 25px; }
+.care-summary-heading > div { min-width: 0; }
+.care-feed-summary .care-summary-heading small {
+  display: block;
+  color: var(--muted, #72716c);
+  font: 600 12px/1.4 var(--sans, Arial, sans-serif);
+  letter-spacing: .02em;
+}
+.care-feed-summary .care-summary-heading h3 {
+  margin-top: 3px;
+  font-size: clamp(25px, 3vw, 34px);
+}
+.care-feed-facts dt { color: var(--muted, #72716c); font-size: .78rem; }
+.care-feed-facts dd { font-size: 1rem; line-height: 1.55; font-weight: 500; }
+.care-summary-step {
+  align-self: start;
+  color: color-mix(in srgb, currentColor 45%, transparent);
+  font: 600 13px/1.4 var(--sans, Arial, sans-serif);
+}
+.care-feed-facts > div { padding-block: 16px; }
+.care-feed-facts > div:last-child { padding-bottom: 0; }

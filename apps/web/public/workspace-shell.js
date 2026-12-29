@@ -70,6 +70,4 @@ if(content){
  }
  if(role==='nurse'&&signout){signout.addEventListener('click',decorate);document.querySelector('#nurse-connect')?.addEventListener('click',()=>setTimeout(decorate,0));}
  const hero=content.querySelector('.hero,.heading');if(role==='nurse'&&hero){hero.querySelector('h1').textContent='Care team inbox';}
- if(hero){const intro=document.createElement('p');intro.className='ds-workspace-intro';intro.textContent={patient:'Your details, appointments, and next steps. All in one thoughtful space.',reception:'A shared picture of your hospital. More clarity, from hello to follow-through.',nurse:'Your assigned requests and the people counting on your next step.'}[role];(role==='reception'?hero.querySelector('div')||hero:hero).append(intro);}
- void import('./workspace-experience.js');
 }

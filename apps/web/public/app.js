@@ -1,4 +1,4 @@
-fetch('/patient-mode').then(response => response.json()).then(mode => { if (mode.patientPin) location.replace('/pin'); }).catch(() => {});
+fetch('/patient-mode').then(response => response.json()).then(mode => { if (mode.patientPin) location.replace('/patient'); }).catch(() => {});
 const apiOrigin=window.SWAGAT_API_ORIGIN||'/v1';
 const $=id=>document.getElementById(id),status=$('status'),key='swagat1.patient.accessToken';
 const escape=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
@@ -16,7 +16,7 @@ async function directory(){const departments=await api('/directory/departments')
 $('load-directory').onclick=safe(directory);$('department').onchange=safe(loadDoctors);
 $('start-verification').onclick=safe(async()=>{
  const patientId=$('patient-id').value.trim();if(!/^\d+$/.test(patientId))throw new Error('Enter a numeric patient ID.');
- const challenge=await api('/verification/challenges',{body:{patientId}});$('verification').innerHTML='<label>Verification code<input id="verification-code" inputmode="numeric" maxlength="6"></label><button id="confirm-verification">Verify patient</button>';
+ const challenge=await api('/verification/challenges',{body:{patientId}});$('verification').innerHTML='<label>Verification code<input id="verification-code" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></label><button id="confirm-verification">Verify patient</button>';
  $('confirm-verification').onclick=safe(async()=>{const session=await api('/verification/confirm',{body:{challengeId:challenge.challengeId,code:$('verification-code').value.trim()}});sessionStorage.setItem(key,session.accessToken);document.querySelectorAll('.private').forEach(el=>el.classList.add('visible'));message('Patient '+session.patientId+' verified.');await appointments();});
  message('Enter the verification code. The fictional local provider uses 123456.');
 });

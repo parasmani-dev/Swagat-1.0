@@ -49,14 +49,26 @@ export function renderDirectory(target, rows, departments, doctors = []) {
     if (!categories.has(category)) categories.set(category, []);
     categories.get(category).push([departmentId,department]);
   }
+  const categorySlug = category => {
+    if (category === 'Outpatient & emergency') return 'outpatient';
+    if (category === 'Inpatient & critical care') return 'inpatient';
+    if (category === 'Diagnostics & imaging') return 'diagnostics';
+    if (category === 'Treatment & patient support') return 'support';
+    return 'visitor';
+  };
   for (const [category,entries] of categories) {
+    const slug = categorySlug(category);
     const section = disclosure(category, entries.length + ' departments & services');
     section.classList.add('directory-category');
+    section.dataset.category = slug;
+    if (!target.querySelector('.directory-category')) section.open = true;
     const grid = document.createElement('div');
     grid.className = 'directory-grid';
     for (const [departmentId,{name,locations}] of entries) {
       const group = disclosure(name, locations.length + (locations.length === 1 ? ' location' : ' locations'));
       group.classList.add('directory-department');
+      group.dataset.category = slug;
+      if (/emergency/i.test(name)) group.dataset.emergency = 'true';
       group.dataset.floors = JSON.stringify(locations.map(row=>row.floor_label));
       group.dataset.wings = JSON.stringify(locations.map(row=>row.zone_wing));
       const summary = group.querySelector('summary');
@@ -65,7 +77,16 @@ export function renderDirectory(target, rows, departments, doctors = []) {
       summary.append(element('strong',name));
       const tags = document.createElement('span');
       tags.className = 'directory-tags';
-      for (const value of [...new Set(locations.flatMap(row=>[row.floor_label,row.zone_wing]).filter(Boolean))].slice(0,2)) tags.append(element('small',value));
+      const seenTags = new Set();
+      for (const row of locations) {
+        for (const [kind, value] of [['floor', row.floor_label], ['wing', row.zone_wing]]) {
+          if (!value || seenTags.has(kind + ':' + value) || seenTags.size >= 2) continue;
+          seenTags.add(kind + ':' + value);
+          const pill = element('small', value);
+          pill.dataset.tag = kind;
+          tags.append(pill);
+        }
+      }
       summary.append(tags);
       summary.append(element('small',locations.length+' '+(locations.length===1?'location':'locations')+' · View details'));
       for (const row of locations) {
