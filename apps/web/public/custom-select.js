@@ -53,8 +53,13 @@ function syncState(state) {
   labelEl.classList.toggle('is-placeholder', !option || option.value === '');
   trigger.disabled = select.disabled;
   state.wrapper.classList.toggle('is-disabled', select.disabled);
-  const ariaLabel = select.getAttribute('aria-label');
+  const ariaLabel = select.getAttribute('aria-label')
+    || (select.id && document.querySelector(`label[for="${CSS.escape(select.id)}"]`)?.textContent?.trim())
+    || select.closest('label')?.childNodes?.[0]?.textContent?.trim()
+    || select.name
+    || '';
   if (ariaLabel) trigger.setAttribute('aria-label', ariaLabel);
+  else trigger.removeAttribute('aria-label');
   if (activeState === state) buildMenuOptions(state);
 }
 
