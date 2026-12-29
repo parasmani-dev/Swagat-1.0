@@ -39,6 +39,8 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   const nurseContext=await browser.newContext({reducedMotion:'reduce',viewport:{width:1440,height:1000}}),nurse=await nurseContext.newPage();observe(nurse);await nurse.goto(url);await nurse.getByLabel('Full name',{exact:true}).fill('Demo Nurse');await nurse.getByLabel('Email',{exact:true}).fill('nurse@example.test');await nurse.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await nurse.getByRole('button',{name:'Create account',exact:true}).click();await nurse.locator('#queue-status').getByText('No requests assigned to your account.',{exact:true}).waitFor();
   await patient.locator('.ds-sidebar a[href="#patient-details"]').click();
   await patient.locator('#patient-details h2').waitFor();
+  assert.equal(await patient.locator('#patient-details dl').isVisible(),false);
+  await patient.locator('#patient-record-disclosure>summary').click();
   assert.match(await patient.locator('#patient-details dl').innerText(),/New Patient/);
   await patient.locator('.ds-sidebar a[href="#patient-directory"]').click();await patient.locator('#patient-directory summary').first().click();
   await supervisor.locator('[data-view=nursing]').click();
@@ -52,11 +54,16 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await supervisor.locator('[data-view=schedule]').click();
   await supervisor.locator('#roster summary').first().click();
   await supervisor.locator('#roster details[open] tbody tr').first().waitFor();
-  for(const [page,other,own] of [[supervisor,'/patient','/reception'],[patient,'/nurse','/patient'],[nurse,'/reception','/nurse']]){
-    await page.goto(origin+other);
-    assert.equal(new URL(page.url()).pathname,own);
-    await page.getByRole('button',{name:'Sign out and choose a workspace'}).waitFor();
-    assert.equal(await page.locator('.ds-switch,[aria-label="Other workspaces"]').count(),0);
+  for(const [page,own,identity] of [[supervisor,'/reception','supervisor@example.test'],[patient,'/patient',patientId],[nurse,'/nurse','nurse@example.test']]){
+   for(const other of ['/patient','/reception','/nurse'].filter(path=>path!==own)){
+    await page.goto(origin+'/workspaces.html#workspaces');await page.locator('#workspaces a[href="'+other+'"]').click();
+    await page.getByRole('button',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,other);
+    assert.equal(await page.evaluate(()=>fetch('/auth/me').then(r=>r.status)),401);
+    assert.equal(await page.evaluate(()=>fetch('/v1/staff/hospital').then(r=>r.status)),401);
+    await page.goto(origin+own);await page.getByLabel(own==='/patient'?'Patient ID':'Email',{exact:true}).fill(identity);
+    await page.getByLabel('Password',{exact:true}).fill('Demo Secure Password 42!');await page.getByRole('button',{name:'Sign in',exact:true}).click();
+    await page.locator(own==='/patient'?'#auth-card':own==='/reception'?'#auth':'#nurse-auth').waitFor({state:'hidden'});
+   }
   }
   await supervisor.locator('[data-view=reservations]').click();
   let continueSession;
@@ -97,8 +104,8 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await nurse.waitForURL(origin+'/workspaces.html#workspaces');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);
   await nurse.locator('#workspaces a[href="/reception"]').click();
-  await nurse.getByRole('button',{name:'Sign out and choose a workspace'}).click();
-  await nurse.waitForURL(origin+'/workspaces.html#workspaces');
+  await nurse.getByRole('button',{name:'Sign in',exact:true}).waitFor();
+  assert.equal(new URL(nurse.url()).pathname,'/reception');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),401);
   assert.deepEqual(errors,[]);console.log(JSON.stringify({supervisor:'registered and loaded the Care dataset',patient:'registered, booked, rescheduled, tested keep-current/conflict/empty states, restored session and signed in again',nurse:'registered from supervisor invitation',responsiveChecks:checks,pageErrors:errors},null,2));
  }finally{await browser?.close();await app?.stop();await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();}

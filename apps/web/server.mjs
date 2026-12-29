@@ -6,7 +6,7 @@ import { createApiClient } from './client.mjs';
 import {callingConfiguration} from './voice-gateway.mjs';
 
 const root = fileURLToPath(new URL('./public', import.meta.url));
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2':'font/woff2', '.png':'image/png', '.svg':'image/svg+xml' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2':'font/woff2', '.png':'image/png', '.jpg':'image/jpeg', '.svg':'image/svg+xml' };
 const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
 const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm|pin)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:reschedule|cancel))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|visit-options|book|cancel|review\/reschedule))?)?|staff\/(?:hospital|schedule\/(?:validate|sync))|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
 
@@ -130,7 +130,7 @@ export function createWebHandler({
       if ((!supervisorApi && path === join(root, 'supervisor.html')) ||
           (!triageApi && path === join(root, 'triage.html')&&pathname!=='/nurse')) throw new Error('not found');
       if (localPath.startsWith('..')||isAbsolute(localPath)||localPath.split(/[\\/]/).some(part=>part.startsWith('.'))||!statSync(path).isFile()) throw new Error('not found');
-      response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream','cache-control':['.png','.svg','.woff2'].includes(extname(path))?'public, max-age=86400':'no-cache' });
+      response.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream','cache-control':['.png','.jpg','.svg','.woff2'].includes(extname(path))?'public, max-age=86400':'no-cache' });
       if(request.method==='HEAD')return response.end();
       createReadStream(path).on('error',()=>response.destroy()).pipe(response);
     } catch {

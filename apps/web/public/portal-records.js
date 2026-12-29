@@ -17,6 +17,8 @@ export function renderDirectory(target, rows, departments, doctors = []) {
   target.replaceChildren();
   const filters = document.createElement('div');
   filters.className = 'directory-filters';
+  const search=document.createElement('input');search.type='search';search.placeholder='Department, location or doctor…';search.setAttribute('aria-label','Search hospital directory');
+  const searchLabel=element('label','Find a place or person');searchLabel.append(search);filters.append(searchLabel);
   const floorFilter = document.createElement('select');
   const wingFilter = document.createElement('select');
   floorFilter.setAttribute('aria-label','Filter hospital directory by floor');
@@ -25,8 +27,10 @@ export function renderDirectory(target, rows, departments, doctors = []) {
     select.append(new Option(label,''));
     [...new Set(values.filter(Boolean))].sort().forEach(value=>select.append(new Option(value,value)));
   }
-  filters.append(floorFilter,wingFilter);
+  for(const [select,text] of [[floorFilter,'Floor'],[wingFilter,'Wing']]){const label=element('label',text);label.append(select);filters.append(label);}
   target.append(filters);
+  const resultCount=element('p','');resultCount.className='directory-result-count';resultCount.setAttribute('role','status');target.append(resultCount);
+  const empty=element('div','No matching locations. Try a different search, floor or wing.');empty.className='empty-state';empty.hidden=true;target.append(empty);
   const groups = new Map(departments.map(d => [d.departmentId, {name:d.name, locations:[]}]));
   for (const row of rows) {
     if (!groups.has(row.department_slug)) groups.set(row.department_slug, {name:row.department_slug.replaceAll('-', ' '), locations:[]});
@@ -48,7 +52,6 @@ export function renderDirectory(target, rows, departments, doctors = []) {
   for (const [category,entries] of categories) {
     const section = disclosure(category, entries.length + ' departments & services');
     section.classList.add('directory-category');
-    if (!target.querySelector('.directory-category')) section.open = true;
     const grid = document.createElement('div');
     grid.className = 'directory-grid';
     for (const [departmentId,{name,locations}] of entries) {
@@ -90,12 +93,14 @@ export function renderDirectory(target, rows, departments, doctors = []) {
         availability.append(times);
         try {
           const slots = await read('/patient-api/slots?doctorId='+encodeURIComponent(doctor.doctorId));
-          const format = new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'});
           times.textContent = slots.length ? slots.length+' available times (IST)' : 'No available appointments.';
-          const list = document.createElement('ul');
-          list.className = 'directory-times';
-          slots.forEach(slot=>list.append(element('li',format.format(new Date(slot.startsAt)))));
-          availability.append(list);
+          const days=Object.groupBy(slots,slot=>new Date(slot.startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'full'}));
+          for(const [date,daySlots] of Object.entries(days)){
+            const day=disclosure(date,daySlots.length+' available times');day.classList.add('directory-day');
+            const list=document.createElement('ul');list.className='directory-times';
+            daySlots.forEach(slot=>list.append(element('li',new Date(slot.startsAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'})+' IST')));
+            day.append(list);availability.append(day);
+          }
         } catch(error) {
           delete availability.dataset.loaded;
           times.setAttribute('role','alert');
@@ -110,20 +115,27 @@ export function renderDirectory(target, rows, departments, doctors = []) {
     section.append(grid);
     target.append(section);
   }
+  let wasFiltering=false;
   function applyFilters() {
+    let total=0;const query=search.value.trim().toLocaleLowerCase();const filtering=!!(floorFilter.value||wingFilter.value||query);
     for (const section of target.querySelectorAll('.directory-category')) {
       let visible = 0;
       for (const card of section.querySelectorAll('.directory-department')) {
         const floors=JSON.parse(card.dataset.floors),wings=JSON.parse(card.dataset.wings);
-        card.hidden=!!((floorFilter.value&&!floors.includes(floorFilter.value))||(wingFilter.value&&!wings.includes(wingFilter.value)));
+        card.hidden=!!((floorFilter.value&&!floors.includes(floorFilter.value))||(wingFilter.value&&!wings.includes(wingFilter.value))||(query&&!card.textContent.toLocaleLowerCase().includes(query)));
         if (!card.hidden) visible++;
       }
       section.hidden=!visible;
-      if (floorFilter.value||wingFilter.value) section.open=!!visible;
+      if (filtering) section.open=!!visible;else if(wasFiltering)section.open=false;
+      const count=section.querySelector(':scope>summary>small');if(count)count.textContent=visible+' departments & services';
+      total+=visible;
     }
+    resultCount.textContent=total+' departments & services'+(filtering?' match your filters':' · Open a category to explore');empty.hidden=total>0;wasFiltering=filtering;
   }
+  search.oninput=applyFilters;
   floorFilter.onchange=applyFilters;
   wingFilter.onchange=applyFilters;
+  applyFilters();
 }
 
 async function read(path) {

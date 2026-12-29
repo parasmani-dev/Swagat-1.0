@@ -16,7 +16,6 @@ export async function mountAccountAuth({role,container,onSession}){
  try {
  let config;try{const response=await fetch('/auth/config');if(!response.ok)return false;config=await response.json();if(config.mode!=='accounts')return false;}catch{return false;}
  window.swagatAccountMode=true;let register=false;
- if(config.demoAccountsEnabled&&!document.querySelector('#shared-demo-banner')){const banner=document.createElement('p');banner.id='shared-demo-banner';banner.className='shared-demo-banner';banner.setAttribute('role','status');banner.textContent='SHARED DEMO · Fictional patient records · Changes are visible to other demo users.';document.body.prepend(banner);}
  const params=new URLSearchParams(location.hash.slice(1));const invitation=params.get('invite')||'';if(invitation){register=true;history.replaceState(null,'',location.pathname+location.search);}
  const roleName={patient:'patient',supervisor:'supervisor',triage:'nurse'}[role];
  const signOut=document.querySelector(role==='triage'?'#nurse-clear':'#sign-out');if(signOut)signOut.onclick=()=>accountLogout();
@@ -48,14 +47,6 @@ export async function mountAccountAuth({role,container,onSession}){
   container.append(title,description,form,toggle);
   if(register&&role!=='patient'){const hint=document.createElement('p');hint.className='account-hint';hint.textContent=(config.sixDigitDemoPasswords===true?'Use six digits for this local demo, or at least 12 characters.':'Use at least 12 characters for your password.')+' Your password is never stored in plain text.';container.append(hint);}
  }
- function showSwitchNotice(user,parent){
-  const notice=document.createElement('section');notice.id='switch-required';notice.className='notice';
-  const message=document.createElement('p');message.setAttribute('role','status');
-  const label={patient:'Patient',supervisor:'Reception',triage:'Nurse'}[user.role]??user.role;
-  message.textContent='You are still signed in to the '+label+' workspace. Sign out before choosing another workspace.';
-  const logout=document.createElement('button');logout.type='button';logout.textContent='Sign out and choose a workspace';logout.onclick=()=>accountLogout();
-  notice.append(message,logout);parent.prepend(notice);
- }
  let result;
  try{result=await accountRequest('/auth/me');}catch(error){
   if(error.status===401){render();return true;}
@@ -64,12 +55,22 @@ export async function mountAccountAuth({role,container,onSession}){
   container.append(message);return true;
  }
  window.swagatCsrf=result.csrfToken;
+ if(result.user.role!==role){
+  try{
+   await accountRequest('/auth/logout',{method:'POST',body:{}});
+   window.swagatCsrf=null;window.swagatAccountUser=null;
+   for(const key of ['swagat.reception.view','swagat1.supervisor','swagat1.nurse.accessToken'])sessionStorage.removeItem(key);
+   render();
+   container.querySelector('.ds-description').textContent='Sign in with your '+roleName+' credentials to continue.';
+  }catch(error){
+   container.replaceChildren();const message=document.createElement('p');message.setAttribute('role','alert');message.textContent='Could not switch workspaces. Refresh to try again. '+error.message;container.append(message);
+  }
+  return true;
+ }
  window.swagatAccountUser=result.user;
- if(result.user.role!==role){container.replaceChildren();showSwitchNotice(result.user,container);return true;}
  const url=new URL(location.href);
  if(url.searchParams.get('switch')==='sign-out-required'){
   url.searchParams.delete('switch');history.replaceState(null,'',url);
-  showSwitchNotice(result.user,document.querySelector('.ds-content')??container.parentElement);
  }
  if(result.user.passwordChangeRequired)showPasswordChange(result.user);
  else{

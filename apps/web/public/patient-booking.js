@@ -12,6 +12,7 @@ let selectedSlot=null;
 let bookingKey=null;
 
 const format=iso=>new Date(iso).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'})+' IST';
+function progress(index){document.querySelectorAll('.booking-progress li').forEach((step,i)=>{step.classList.toggle('is-complete',i<index);if(i===index)step.setAttribute('aria-current','step');else step.removeAttribute('aria-current');});}
 function options(select,rows,key){
  select.replaceChildren(...rows.map(row=>{const option=document.createElement('option');option.value=row[key];option.textContent=row.name;return option;}));
 }
@@ -21,6 +22,7 @@ function clearSelection(){
  bookingKey=null;
  review.hidden=true;
  slots.replaceChildren();
+ progress(0);
 }
 function showError(error){slots.textContent=error.message;slots.setAttribute('role','alert');review.hidden=true;}
 async function loadDoctors(){
@@ -43,6 +45,7 @@ function showReview(row){
   item.append(term,detail);review.querySelector('dl').append(item);
  }
  review.hidden=false;
+ progress(2);
  review.scrollIntoView({block:'nearest',behavior:'smooth'});
 }
 form.onsubmit=event=>event.preventDefault();
@@ -59,34 +62,45 @@ find.onclick=async()=>{
   const rows=await api('/slots?doctorId='+encodeURIComponent(doctor.value));
   if(version!==selectionVersion)return;
   slots.replaceChildren();
-  if(!rows.length){slots.textContent='No available appointments for this doctor.';return;}
+  if(!rows.length){const empty=document.createElement('div');empty.className='booking-empty';empty.textContent='No available appointments for this doctor. Try another doctor or check again later.';slots.append(empty);progress(0);return;}
+  progress(1);
   const groups=Object.groupBy(rows,row=>new Date(row.startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'full'}));
-  const title=document.createElement('h3');title.textContent='Choose a date';title.className='booking-step-title';slots.append(title);
-  const hint=document.createElement('p');hint.className='booking-date-hint';hint.textContent='Scroll to see more dates →';slots.append(hint);
-  const dates=document.createElement('div');dates.className='booking-dates';slots.append(dates);
+  const calendar=document.createElement('details');calendar.className='booking-calendar';calendar.open=true;
+  const title=document.createElement('summary');title.textContent='02 / Choose a date';calendar.append(title);
+  const hint=document.createElement('p');hint.className='booking-date-hint';hint.textContent='All appointment times are in India Standard Time. Scroll for more dates →';calendar.append(hint);
+  const dates=document.createElement('div');dates.className='booking-dates';calendar.append(dates);slots.append(calendar);
   const day=document.createElement('section');day.className='booking-day';day.hidden=true;slots.append(day);
   for(const [date,daySlots] of Object.entries(groups)){
    const dateButton=document.createElement('button');dateButton.type='button';dateButton.className='booking-date';
-   dateButton.textContent=date+' · '+daySlots.length+' times';dateButton.setAttribute('aria-pressed','false');
+   dateButton.setAttribute('aria-label',date+' · '+daySlots.length+' available times');dateButton.setAttribute('aria-pressed','false');
+   for(const [className,text] of [['date-weekday',new Date(daySlots[0].startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',weekday:'short'})],['date-number',new Date(daySlots[0].startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric'})],['date-month',new Date(daySlots[0].startsAt).toLocaleDateString('en-IN',{timeZone:'Asia/Kolkata',month:'short',year:'numeric'})],['date-count',daySlots.length+' times']]){const part=document.createElement('span');part.className=className;part.textContent=text;dateButton.append(part);}
    dateButton.onclick=()=>{
     dates.querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button===dateButton)));
     review.hidden=true;selectedSlot=null;bookingKey=null;
+    progress(1);
     day.replaceChildren();day.hidden=false;
     const heading=document.createElement('h3');heading.textContent='Available times · '+date;day.append(heading);
-    const choices=document.createElement('div');choices.className='booking-times';
+    const periods=new Map();
     for(const row of daySlots){
+    const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',hourCycle:'h23'}).format(new Date(row.startsAt)));
+    const period=hour<12?'Morning':hour<17?'Afternoon':'Evening';
+    if(!periods.has(period)){
+     const group=document.createElement('details');group.className='booking-time-group';group.open=periods.size===0;
+     const summary=document.createElement('summary');summary.textContent=period;const choices=document.createElement('div');choices.className='booking-times';group.append(summary,choices);day.append(group);periods.set(period,{group,choices,count:0});
+    }
+    const current=periods.get(period);current.count++;
     const button=document.createElement('button');button.type='button';button.className='slot';
     button.textContent=new Date(row.startsAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit'});
     button.onclick=()=>{slots.querySelectorAll('.slot').forEach(choice=>choice.setAttribute('aria-pressed',String(choice===button)));showReview(row);};
-    choices.append(button);
+    current.choices.append(button);
     }
-    day.append(choices);
+    for(const [period,{group,count}] of periods)group.querySelector('summary').textContent=period+' · '+count+' available times';
    };
    dates.append(dateButton);
   }
  }catch(error){if(version===selectionVersion)showError(error);}finally{find.disabled=false;}
 };
-document.querySelector('#change-booking').onclick=()=>{review.hidden=true;selectedSlot=null;bookingKey=null;slots.querySelectorAll('.slot').forEach(choice=>choice.setAttribute('aria-pressed','false'));};
+document.querySelector('#change-booking').onclick=()=>{review.hidden=true;selectedSlot=null;bookingKey=null;progress(1);slots.querySelectorAll('.slot').forEach(choice=>choice.setAttribute('aria-pressed','false'));};
 confirmBooking.onclick=async()=>{
  if(!selectedSlot)return;
  confirmBooking.disabled=true;
@@ -95,6 +109,7 @@ confirmBooking.onclick=async()=>{
   await api('/appointments',{method:'POST',body:{slotId:row.slotId,confirmedByPatient:true},headers:{'idempotency-key':bookingKey}});
   review.hidden=true;selectedSlot=null;bookingKey=null;
   slots.textContent='Appointment confirmed. You can view it below.';
+  progress(3);
   await loadAppointments();
  }catch(error){showError(error);}finally{confirmBooking.disabled=false;}
 };

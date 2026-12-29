@@ -69,11 +69,9 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
       :{...config.browser,message:'Sign in to an eligible patient account to use browser calling.'};
      return json(response,200,config);
     }
-    const home={patient:'/patient',supervisor:'/reception',triage:'/nurse'};
-    const portal={patient:'patient',pin:'patient',reception:'supervisor',hospital:'supervisor',staff:'supervisor',supervisor:'supervisor',nurse:'triage',triage:'triage'}[path.slice(1).replace(/\.html$/,'')];
-    if(request.method==='GET'&&session&&portal&&portal!==session.user.role){
-      return response.writeHead(302,{'Cache-Control':'no-store',Location:home[session.user.role]+'?switch=sign-out-required'}).end();
-    }
+    // Serve the requested workspace shell. Its auth controller ends a different
+    // role's session through the CSRF-protected logout before showing sign-in.
+    // Private API authorization remains enforced below and by the API server.
     if(path==='/hospital-directory'&&request.method==='GET'){
      const {hospitalFixture}=await import('../api/hospital/synthetic-fixtures.mjs');
      return json(response,200,hospitalFixture.directory??[]);
