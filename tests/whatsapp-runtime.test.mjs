@@ -30,7 +30,7 @@ test('account application WhatsApp runtime receives signed messages, records sta
   assert.equal((await post(signature)).status, 200);
   assert.equal(replies.length, 1);
   assert.match(replies[0].text, /https:\/\/hospital.example/);
-  assert.deepEqual(statuses, [['outbound', 'DELIVERED']]);
+  assert.deepEqual(statuses, [['outbound', 'SENT'], ['outbound', 'DELIVERED']]);
   runtime.start();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(polls.sort(), ['appointments', 'reports']);

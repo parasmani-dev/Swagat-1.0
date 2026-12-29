@@ -8,7 +8,7 @@ import {callingConfiguration} from './voice-gateway.mjs';
 const root = fileURLToPath(new URL('./public', import.meta.url));
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2':'font/woff2', '.png':'image/png', '.svg':'image/svg+xml' };
 const jsonHeaders = { 'content-type': 'application/json', 'cache-control': 'no-store' };
-const patientPaths = /^\/v1\/(?:directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm|pin)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:reschedule|cancel))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|visit-options|book|cancel|review\/reschedule))?)?|staff\/(?:hospital|schedule\/(?:validate|sync))|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
+const patientPaths = /^\/v1\/(?:notifications\/preferences|directory\/(?:departments|doctors)|slots|patients|verification\/(?:challenges|confirm|pin)|appointments(?:\/[a-zA-Z0-9-]+(?:\/(?:reschedule|cancel))?)?|diagnostic-orders(?:\/[a-zA-Z0-9-]+(?:\/(?:slots|visit-options|book|cancel|review\/reschedule))?)?|staff\/(?:hospital|schedule\/(?:validate|sync))|escalations(?:\/[a-zA-Z0-9-]+(?:\/assign)?)?)$/;
 
 export function createWebHandler({
   supervisorApi, triageApi, listUnansweredTransfers, whatsappWebhook,
@@ -62,7 +62,7 @@ export function createWebHandler({
     }
     const proxyPath=pathname.startsWith('/patient-api/')?'/v1/'+pathname.slice('/patient-api/'.length):pathname;
     if (proxyPath.startsWith('/v1/')) {
-      const patientOnly=pathname.startsWith('/patient-api/')&&!/^\/v1\/(?:directory\/|slots(?:$)|verification\/|appointments(?:\/|$)|diagnostic-orders(?:\/|$))/.test(proxyPath);
+      const patientOnly=pathname.startsWith('/patient-api/')&&!/^\/v1\/(?:notifications\/preferences$|directory\/|slots(?:$)|verification\/|appointments(?:\/|$)|diagnostic-orders(?:\/|$))/.test(proxyPath);
       if (patientOnly || !patientPaths.test(proxyPath) || !['GET', 'POST','PATCH'].includes(request.method)) {
         return response.writeHead(404, jsonHeaders).end(JSON.stringify({ message: 'Route unavailable.' }));
       }
