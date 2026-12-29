@@ -1,4 +1,5 @@
 import {navIcon} from './nav-icons.js';
+import {mountPatientDots} from './patient-dots.js';
 import './custom-select.js';
 const role=/\/(hospital|reception)/.test(location.pathname)?'reception':/\/(nurse|triage)/.test(location.pathname)?'nurse':'patient';
 const names={patient:'Patient portal',reception:'Reception dashboard',nurse:'Nurse workspace'};
@@ -42,6 +43,7 @@ if(content){
 
  content.className='ds-content';const crumb=document.createElement('div');crumb.className='ds-breadcrumb';crumb.innerHTML='Swagat / <b>'+names[role]+'</b>';content.prepend(crumb);
  const overlay=document.createElement('button');overlay.className='ds-overlay';overlay.setAttribute('aria-label','Close navigation');main.append(header,content);shell.append(sidebar,overlay,main);document.body.append(shell);
+ mountPatientDots(main);
  const width=()=>Math.max(132,Math.min(220,Number(read('swagat.sidebarWidthRail','152'))||152));html.style.setProperty('--sidebar',width()+'px');
  function close(){shell.classList.remove('nav-open');header.querySelector('.ds-menu').setAttribute('aria-expanded','false');}
  header.querySelector('.ds-menu').onclick=()=>{if(innerWidth<1024){shell.classList.toggle('nav-open');header.querySelector('.ds-menu').setAttribute('aria-expanded',String(shell.classList.contains('nav-open')));}else shell.classList.toggle('is-collapsed');};overlay.onclick=close;sidebar.querySelector('.ds-close').onclick=()=>{close();header.querySelector('.ds-menu').focus();};document.addEventListener('keydown',e=>{if(e.key==='Escape')close();});navigation.addEventListener('click',()=>{if(innerWidth<1024)close();});

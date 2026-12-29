@@ -1,12 +1,16 @@
 export async function mountPatientNotifications(api) {
-  const dashboard=document.querySelector('#appointments');
-  if(!dashboard)return;
+  const detailsPage=document.querySelector('.patient-page[data-patient-page="details"]');
+  const detailsSection=document.querySelector('#patient-details');
+  const host=detailsPage||detailsSection?.parentElement||document.querySelector('#appointments');
+  if(!host)return;
   document.querySelector('#patient-notifications')?.remove();
   const panel=document.createElement('section');
   panel.id='patient-notifications';panel.className='panel';
   panel.setAttribute('aria-label','WhatsApp notifications');
-  panel.innerHTML='<h2>WhatsApp notifications</h2><p>Receive appointment confirmations, rescheduling, cancellations and report-delay updates at your registered mobile number. You can turn this off at any time.</p><form><label><input type="checkbox" name="whatsapp"> Send me WhatsApp updates</label><p role="status" aria-live="polite"></p><button type="submit" disabled>Save notification preference</button><button type="button" class="secondary" data-reload>Reload preference</button></form>';
-  dashboard.prepend(panel);
+  panel.innerHTML='<div class="wa-head"><div><h2>WhatsApp notifications</h2><p class="wa-desc">Receive appointment confirmations, rescheduling, cancellations and report-delay updates at your registered mobile number. You can turn this off at any time.</p></div><p class="wa-status" role="status" aria-live="polite"></p></div><form class="wa-form"><label class="wa-toggle"><input type="checkbox" name="whatsapp"><span>Send me WhatsApp updates</span></label><div class="wa-actions"><button type="submit" disabled>Save notification preference</button><button type="button" class="secondary" data-reload>Reload preference</button></div></form>';
+  if(detailsPage)detailsPage.append(panel);
+  else if(detailsSection)detailsSection.after(panel);
+  else host.prepend(panel);
   const form=panel.querySelector('form'),checkbox=form.elements.whatsapp,save=form.querySelector('[type=submit]'),message=form.querySelector('[role=status]');
   let preferences;
   async function load(){

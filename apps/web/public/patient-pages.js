@@ -15,7 +15,7 @@ function wrap(name,items){
  dashboard.append(view);
  views[name]=view;
 }
-wrap('details',[document.querySelector('#patient-details')]);
+wrap('details',[document.querySelector('#patient-details'),document.querySelector('#patient-notifications')]);
 wrap('booking',[document.querySelector('#book-consultation').closest('.booking-card'),document.querySelector('#diagnostic-booking-section')]);
 const appointmentsToolbar=document.createElement('div');
 appointmentsToolbar.className='appointments-toolbar';
@@ -31,6 +31,7 @@ function navigate(name){
  const openHistory=name==='history';
  const page=openHistory?'appointments':(views[name]?name:'details');
  for(const [key,view] of Object.entries(views))view.hidden=key!==page;
+ document.body.classList.toggle('patient-view-calling',page==='calling');
  for(const link of navigation.querySelectorAll('a')){
   const active=link.getAttribute('href')===links[page];
   link.classList.toggle('active',active);

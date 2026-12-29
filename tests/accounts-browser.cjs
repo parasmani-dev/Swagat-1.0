@@ -55,9 +55,8 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   for(const [page,own,identity] of [[supervisor,'/reception','supervisor@example.test'],[patient,'/patient',patientId],[nurse,'/nurse','nurse@example.test']]){
    for(const other of ['/patient','/reception','/nurse'].filter(path=>path!==own)){
     await page.goto(origin+'/workspaces.html#workspaces');await page.locator('#workspaces a[href="'+other+'"]').click();
-    await page.getByRole('heading',{name:'Switch workspaces?'}).waitFor();
-    assert.equal(await page.evaluate(()=>fetch('/auth/me').then(r=>r.status)),200);
-    await page.getByRole('button',{name:'Sign out and continue'}).click();
+    await page.waitForURL(origin+other);
+    await page.getByText(/You have been signed out of your previous workspace/i).waitFor();
     await page.getByRole('button',{name:'Sign in',exact:true}).waitFor();assert.equal(new URL(page.url()).pathname,other);
     assert.equal(await page.evaluate(()=>fetch('/auth/me').then(r=>r.status)),401);
     assert.equal(await page.evaluate(()=>fetch('/v1/staff/hospital').then(r=>r.status)),401);
@@ -116,14 +115,8 @@ process.env.SWAGAT_HOSPITAL_DATASET='care';
   await nurse.waitForURL(origin+'/workspaces.html#workspaces');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);
   await nurse.locator('#workspaces a[href="/reception"]').click();
-  await nurse.getByRole('heading',{name:'Switch workspaces?'}).waitFor();
-  assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),200);
-  await nurse.getByRole('link',{name:'Return to current workspace'}).click();
-  await nurse.waitForURL(origin+'/nurse');
-  await nurse.locator('.ds-switch-account').click();
-  await nurse.waitForURL(origin+'/workspaces.html#workspaces');
-  await nurse.locator('#workspaces a[href="/reception"]').click();
-  await nurse.getByRole('button',{name:'Sign out and continue'}).click();
+  await nurse.waitForURL(origin+'/reception');
+  await nurse.getByText(/You have been signed out of your previous workspace/i).waitFor();
   await nurse.getByRole('button',{name:'Sign in',exact:true}).waitFor();
   assert.equal(new URL(nurse.url()).pathname,'/reception');
   assert.equal((await nurse.evaluate(()=>fetch('/auth/me').then(response=>response.status))),401);

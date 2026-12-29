@@ -12,7 +12,7 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 .ds-sidebar nav button[data-icon]:before{content:attr(data-icon);width:19px;flex:none;text-align:center;font:17px var(--display)}.case-heading .badge{flex-shrink:0;white-space:nowrap}.ds-content #status{color:var(--muted)}.ds-content #status.error{color:var(--destructive)}.ds-topbar{flex-shrink:0}.ds-sidebar-bottom .ds-home-link{font:11px var(--mono);display:block;margin-bottom:20px;text-decoration:none;color:var(--muted)}
 .is-auth #nurse-auth{max-width:420px;margin:32px auto;border-radius:0}.ds-content .heading small{color:var(--muted)}.ds-content p#status{font-family:var(--mono);font-size:12px}.ds-content .hero>h1{margin-top:0}
 
-.is-auth [data-view],.is-auth .view,.is-auth .ds-sign-out{display:none}
+.is-auth .view,.is-auth .ds-sign-out{display:none}
 .profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:1rem;margin:1.5rem 0 .5rem}
 .profile-grid dt,.record-group summary small,#patient-details>small{font:11px var(--mono);color:var(--muted)}
 .profile-grid dd{font:500 1.15rem var(--display);margin:.4rem 0;overflow-wrap:anywhere}
@@ -161,19 +161,24 @@ button,.ds-button{min-height:44px;border:1px solid var(--primary);border-radius:
 .ds-sidebar-bottom .ds-sign-out,.ds-sidebar-bottom .ds-switch-account{font:11px var(--mono);white-space:normal;min-height:44px;padding:8px}
 @media(max-width:767px){.ds-sidebar{width:min(var(--sidebar),85vw)}.ds-sidebar nav a,.ds-sidebar nav button{min-height:68px}}
 @media(max-width:1023px){.ds-shell{display:block}.ds-sidebar{position:relative;inset:auto;transform:none;width:100%;height:auto;overflow:visible;padding:12px 16px}.ds-sidebar nav{display:flex;overflow-x:auto;gap:8px}.ds-sidebar nav a,.ds-sidebar nav button{white-space:nowrap;min-height:44px;padding:8px 12px}.ds-sidebar-bottom,.ds-resize,.ds-close,.ds-overlay{display:none!important}.ds-main{margin-left:0}}
-.is-auth body[data-workspace=patient] .ds-main{background:radial-gradient(ellipse 650px 360px at 72% 2%,#dce8e2 0%,transparent 75%),linear-gradient(180deg,#f4f1e9 0%,#fdfcfa 560px)}
-.is-auth body[data-workspace=patient] .ds-content{max-width:1120px;padding-top:52px}
-.is-auth body[data-workspace=patient] .hero{display:block;text-align:left;max-width:650px;margin:0 auto 18px}
-.is-auth body[data-workspace=patient] .hero h1{font:400 clamp(42px,5vw,68px)/1.03 var(--serif);letter-spacing:-.055em;margin:10px 0 16px}
-.is-auth body[data-workspace=patient] #status{max-width:650px;margin:22px auto 0;border:0;border-left:3px solid #829e88;background:#f1f5ef;border-radius:0 12px 12px 0;padding:13px 18px;font:13px/1.5 var(--display);color:#405247}
-.is-auth body[data-workspace=patient] #status.error{border-left-color:var(--destructive);background:#fff2f0;color:var(--destructive)}
-.is-auth body[data-workspace=patient] #auth-card{max-width:650px;margin:20px auto 0;border-radius:20px;padding:32px 38px;border-color:#deded5;box-shadow:0 22px 55px rgba(41,48,39,.07);background:#fff}
-.is-auth body[data-workspace=patient] #auth-card .ds-auth-heading{font:400 32px/1.12 var(--serif);letter-spacing:-.04em;margin:0 0 20px}
-.is-auth body[data-workspace=patient] #auth-card label{font:600 13px/1.4 var(--display);color:#333b35;margin:12px 0 6px}
-.is-auth body[data-workspace=patient] #auth-card input{border-radius:10px;background:#fdfcfa;height:52px;margin:7px 0 16px;font-size:16px}
-.is-auth body[data-workspace=patient] #auth-card button{border-radius:10px;min-height:48px;padding-inline:22px;font:600 13px var(--display)}
-.is-auth body[data-workspace=patient] .ds-content footer{max-width:650px;margin:34px auto 0}
-@media(max-width:767px){.is-auth body[data-workspace=patient] .ds-content{padding-top:28px}.is-auth body[data-workspace=patient] #auth-card{padding:25px 22px}}
+.is-auth .ds-main{background:radial-gradient(ellipse 650px 360px at 72% 2%,#dce8e2 0%,transparent 75%),linear-gradient(180deg,#f4f1e9 0%,#fdfcfa 560px)}
+.is-auth .ds-content{max-width:1120px;padding-top:52px}
+.is-auth .hero,.is-auth .heading{display:block;text-align:left;max-width:650px;margin:0 auto 18px}
+.is-auth .hero h1,.is-auth .heading h1{font:400 clamp(42px,5vw,68px)/1.03 var(--serif);letter-spacing:-.055em;margin:10px 0 16px}
+.is-auth .heading .eyebrow{display:block;text-align:left}
+.is-auth #status{max-width:650px;margin:22px auto 0;border:0;border-left:3px solid #829e88;background:#f1f5ef;border-radius:0 12px 12px 0;padding:13px 18px;font:13px/1.5 var(--display);color:#405247}
+.is-auth #status.error{border-left-color:var(--destructive);background:#fff2f0;color:var(--destructive)}
+.is-auth :is(#auth-card,#auth,#nurse-auth){max-width:650px;width:100%;margin:20px auto 0;border:1px solid #deded5;border-radius:20px;padding:32px 38px;box-shadow:0 22px 55px rgba(41,48,39,.07);background:#fff}
+.is-auth :is(#auth-card,#auth,#nurse-auth) .ds-auth-heading{font:400 32px/1.12 var(--serif);letter-spacing:-.04em;margin:0 0 8px}
+.is-auth :is(#auth-card,#auth,#nurse-auth) .ds-description{margin:0 0 18px;font:16px/1.45 var(--serif);color:var(--muted)}
+.is-auth :is(#auth-card,#auth,#nurse-auth) .account-hint{margin:0 0 12px;font:12.5px/1.45 var(--display);color:var(--muted)}
+.is-auth :is(#auth-card,#auth,#nurse-auth) label{font:600 13px/1.4 var(--display);color:#333b35;margin:12px 0 6px}
+.is-auth :is(#auth-card,#auth,#nurse-auth) input{border-radius:10px;background:#fdfcfa;height:52px;margin:7px 0 16px;font-size:16px}
+.is-auth :is(#auth-card,#auth,#nurse-auth) button{border-radius:10px;min-height:48px;padding-inline:22px;font:600 13px var(--display)}
+.is-auth :is(#auth-card,#auth,#nurse-auth) .account-switch{margin-top:10px;background:#fff;border-color:var(--border);color:var(--fg)}
+.is-auth body[data-workspace=nurse] .queue-toolbar,.is-auth body[data-workspace=nurse] #cases{display:none}
+.is-auth .ds-content footer{max-width:650px;margin:34px auto 0}
+@media(max-width:767px){.is-auth .ds-content{padding-top:28px}.is-auth :is(#auth-card,#auth,#nurse-auth){padding:25px 22px}}
 body[data-workspace=patient] .ds-content:has(.patient-page[data-patient-page=directory]:not([hidden])){max-width:none}
 body[data-workspace=patient] .patient-page[data-patient-page=directory] #patient-directory{margin-inline:-32px;border-radius:0;padding:clamp(24px,3vw,44px)}
 @media(max-width:767px){body[data-workspace=patient] .patient-page[data-patient-page=directory] #patient-directory{margin-inline:-16px;padding-inline:20px}}
@@ -210,13 +215,12 @@ body[data-workspace=patient] .patient-page[data-patient-page=directory] #patient
 .calls-footnote{font:12px/1.5 var(--serif);color:var(--muted);border-top:1px solid var(--border);padding-top:1rem;margin:1.5rem 0 0}
 @media(max-width:900px){#handoff-list{grid-template-columns:1fr}.calls-toolbar{align-items:stretch;flex-direction:column}.calls-toolbar label{min-width:0}}
 
-/* Gentle motion behind the patient sign-in view. */
-.is-auth body[data-workspace=patient] .ds-main{position:relative;isolation:isolate;overflow:hidden;min-height:calc(100vh - 64px)}
-.is-auth body[data-workspace=patient] .ds-patient-dots{position:absolute;inset:0;z-index:-1;pointer-events:none;mask-image:radial-gradient(ellipse at 50% 42%,#0006 0%,#000 86%)}
-.is-auth body[data-workspace=patient] .ds-main::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 420px 300px at 17% 22%,#dce9e144,transparent 85%),radial-gradient(ellipse 480px 330px at 86% 68%,#e8ddc733,transparent 85%)}
-.is-auth body[data-workspace=patient] .ds-content,.is-auth body[data-workspace=patient] .ds-local-banner{position:relative;z-index:1}
+/* Gentle interactive dot-grid motion behind sign-in pages only (patient, reception, nurse). */
 .ds-patient-dots{display:none}
-.is-auth body[data-workspace=patient] .ds-patient-dots{display:block}
+.is-auth:not(.session-pending) .ds-main{position:relative;isolation:isolate;overflow:hidden;min-height:calc(100vh - 64px)}
+.is-auth:not(.session-pending) .ds-patient-dots{display:block;position:absolute;inset:0;z-index:-1;pointer-events:none;mask-image:radial-gradient(ellipse at 50% 42%,#0006 0%,#000 86%)}
+.is-auth:not(.session-pending) .ds-main::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 420px 300px at 17% 22%,#dce9e144,transparent 85%),radial-gradient(ellipse 480px 330px at 86% 68%,#e8ddc733,transparent 85%)}
+.is-auth:not(.session-pending) .ds-content,.is-auth:not(.session-pending) .ds-local-banner{position:relative;z-index:1}
 
 /* Unified workspace layout, geometry, and spacing across all pages */
 .ds-content{max-width:none;width:100%;padding:24px 28px;margin:0}
@@ -618,4 +622,26 @@ body[data-workspace=nurse] .queue-toolbar #refresh{margin:0;flex-shrink:0}
 .portal-calling .call-direct span{display:block;font:500 10px/1.3 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 4px}
 .portal-calling .call-direct b{font:600 16px/1.2 var(--mono);color:var(--ink)}
 .portal-calling-frame iframe{display:block;width:100%;height:620px;border:0;background:#fff}
+
+/* Safeguard: never stretch native checkboxes/radios to full input width */
+.ds-content input[type=checkbox],.ds-content input[type=radio]{width:18px;height:18px;min-height:0;padding:0;margin:0;display:inline-block;flex:none;accent-color:var(--ink);cursor:pointer}
+.ds-content input[type=checkbox]:disabled,.ds-content input[type=radio]:disabled{cursor:not-allowed}
+
+/* Compact, accessible WhatsApp notifications panel */
+#patient-notifications{padding:18px 22px;margin:20px 0 0;border-radius:14px;background:#fff;border:1px solid var(--border);box-shadow:0 1px 2px rgba(17,17,17,.03)}
+#patient-notifications .wa-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;margin:0 0 14px}
+#patient-notifications .wa-head>div{min-width:0;flex:1 1 320px}
+#patient-notifications h2{font:500 20px/1.2 var(--serif);letter-spacing:-.02em;margin:0 0 4px;color:var(--ink)}
+#patient-notifications .wa-desc{margin:0;font:13.5px/1.45 var(--serif);color:var(--muted);max-width:72ch}
+#patient-notifications .wa-status{margin:0;padding:5px 11px;border-radius:999px;background:var(--surface-subtle);border:1px solid var(--border);font:500 11.5px/1.3 var(--mono);color:var(--muted);white-space:nowrap}
+#patient-notifications .wa-form{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;padding-top:12px;border-top:1px solid #ece9e1}
+#patient-notifications label.wa-toggle{display:inline-flex;align-items:center;gap:10px;margin:0;padding:8px 14px;min-height:40px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:10px;font:500 13.5px/1.3 var(--display);color:var(--ink);cursor:pointer;transition:border-color .15s,background .15s}
+#patient-notifications label.wa-toggle:hover{border-color:#c8c4b8;background:#f3f1eb}
+#patient-notifications label.wa-toggle:focus-within{outline:2px solid var(--ring);outline-offset:2px}
+#patient-notifications .wa-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#patient-notifications .wa-actions button{min-height:38px;padding:8px 14px;margin:0;border-radius:8px;font:500 12.5px/1.2 var(--mono)}
+#patient-notifications .wa-actions button.secondary{background:#fff;color:var(--ink);border-color:var(--border)}
+#patient-notifications .wa-actions button.secondary:hover:not(:disabled){border-color:var(--ink);opacity:1}
+@media(max-width:640px){#patient-notifications{padding:16px}#patient-notifications .wa-status{white-space:normal}#patient-notifications .wa-form{flex-direction:column;align-items:stretch}#patient-notifications label.wa-toggle{width:100%}#patient-notifications .wa-actions button{flex:1 1 auto}}
+
 
