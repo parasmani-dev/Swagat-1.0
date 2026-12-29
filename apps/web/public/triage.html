@@ -6,18 +6,17 @@
     <title>Swagat triage desk</title>
     <link rel="stylesheet" href="/styles.css">
     <script type="module" src="/nurse-queue.js"></script>
-  <link rel="stylesheet" href="/design-system.css?v=staff-polish"><script type="module" src="/workspace-shell.js?v=rail-152"></script><link rel="manifest" href="/manifest.json"></head>
+  <link rel="stylesheet" href="/design-system.css?v=nurse-align"><script type="module" src="/workspace-shell.js?v=rail-152"></script><link rel="manifest" href="/manifest.json"></head>
   <body data-desk="triage">
     <main class="shell">
       <header class="brand"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="butt" aria-hidden="true"><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><line x1="5.3" y1="5.3" x2="18.7" y2="18.7"/><line x1="18.7" y1="5.3" x2="5.3" y2="18.7"/></svg></span><strong>Swagat</strong></header>
       <section class="hero"><h1>Triage desk</h1></section>
-      <section class="card"><label>Nurse access token<input id="nurse-token" type="password" autocomplete="off"></label><button id="nurse-connect">Sign in</button><button id="nurse-clear">Clear session</button></section>
+      <section class="card"><label>Nurse access token<input id="nurse-token" type="password" autocomplete="off"></label><div class="form-actions"><button id="nurse-connect">Sign in</button><button id="nurse-clear" class="secondary">Clear session</button></div></section>
       <div id="phone-duty" hidden>
         <label><input type="checkbox" id="phone-available"> Available for Exotel calls</label>
         <p id="phone-duty-status" role="status"></p>
       </div>
-      <button id="refresh" type="button">Refresh queue</button>
-      <p id="queue-status" class="notice" role="status"></p>
+      <div class="queue-toolbar"><p id="queue-status" class="notice" role="status"></p><button id="refresh" type="button">Refresh queue</button></div>
       <div id="cases"></div>
     </main>
   </body>

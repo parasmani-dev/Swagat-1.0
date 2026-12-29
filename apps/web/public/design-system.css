@@ -513,6 +513,11 @@ html.session-pending #auth,html.session-pending #auth-card,html.session-pending 
 body[data-workspace=reception] .ds-content .heading small,body[data-workspace=nurse] .ds-content .heading small{font:500 10.5px/1.3 var(--mono);letter-spacing:.08em;color:var(--muted)}
 body[data-workspace=reception] .metrics .metric strong,body[data-workspace=nurse] .metrics .metric strong{font-family:var(--serif);font-weight:400;font-size:36px;line-height:1.1;letter-spacing:-.03em;margin-top:8px}
 body[data-workspace=reception] .panel>h3,body[data-workspace=nurse] .panel>h3{font-family:var(--serif);font-weight:500;font-size:20px;margin:0 0 8px}
+body[data-workspace=nurse] #nurse-metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:0 0 20px}
+body[data-workspace=nurse] .queue-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:0 0 20px}
+body[data-workspace=nurse] .queue-toolbar #queue-status{margin:0;flex:1;min-width:220px}
+body[data-workspace=nurse] .queue-toolbar #refresh{margin:0;flex-shrink:0}
+@media(max-width:700px){body[data-workspace=nurse] #nurse-metrics{grid-template-columns:1fr}body[data-workspace=nurse] .queue-toolbar{flex-direction:column;align-items:stretch}body[data-workspace=nurse] .queue-toolbar #refresh{width:100%}}
 
 /* Nurse & Supervisor queue cards: matching 3-part card anatomy */
 .request-card{background:#fff;border:1px solid var(--border);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 1px 2px rgba(17,17,17,.03)}
