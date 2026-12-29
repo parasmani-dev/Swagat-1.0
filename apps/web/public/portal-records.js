@@ -144,17 +144,322 @@ async function read(path) {
   return response.json();
 }
 
+const BLOOD_GROUPS = [['', 'Select blood group'], ['A+', 'A+'], ['A-', 'A−'], ['B+', 'B+'], ['B-', 'B−'], ['AB+', 'AB+'], ['AB-', 'AB−'], ['O+', 'O+'], ['O-', 'O−'], ['Unknown', 'Unknown']];
+const LANGUAGES = ['English', 'Hindi', 'Bengali', 'Tamil', 'Telugu', 'Marathi', 'Gujarati', 'Kannada', 'Malayalam', 'Other'];
+const RELATIONS = [['', 'Select relationship'], ['Spouse', 'Spouse'], ['Parent', 'Parent'], ['Child', 'Child'], ['Sibling', 'Sibling'], ['Guardian', 'Guardian'], ['Friend', 'Friend'], ['Other', 'Other']];
+
+function makeField({ tag = 'input', label, name, type = 'text', value = '', placeholder = '', options = null, span2 = false, min, max, step, maxLength }) {
+  const wrap = document.createElement('label');
+  wrap.className = 'profile-field' + (span2 ? ' is-wide' : '');
+  wrap.append(element('span', label));
+  let control;
+  if (tag === 'select') {
+    control = document.createElement('select');
+    for (const opt of options) {
+      const [val, text] = Array.isArray(opt) ? opt : [opt, opt];
+      control.append(new Option(text, val, false, String(val) === String(value ?? '')));
+    }
+  } else if (tag === 'textarea') {
+    control = document.createElement('textarea');
+    control.rows = 2;
+    control.value = value ?? '';
+    if (placeholder) control.placeholder = placeholder;
+    if (maxLength) control.maxLength = maxLength;
+  } else {
+    control = document.createElement('input');
+    control.type = type;
+    control.value = value ?? '';
+    if (placeholder) control.placeholder = placeholder;
+    if (min !== undefined) control.min = String(min);
+    if (max !== undefined) control.max = String(max);
+    if (step !== undefined) control.step = String(step);
+    if (maxLength) control.maxLength = maxLength;
+  }
+  control.name = name;
+  wrap.append(control);
+  return wrap;
+}
+
+function makeToggle({ label, hint, name, checked }) {
+  const row = document.createElement('label');
+  row.className = 'profile-toggle';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.name = name;
+  input.checked = Boolean(checked);
+  const copy = document.createElement('span');
+  copy.append(element('strong', label), element('small', hint));
+  row.append(input, copy);
+  return row;
+}
+
+function buildDisplayRow(label, value) {
+  const row = document.createElement('div');
+  row.className = 'profile-kv';
+  const hasValue = value !== null && value !== undefined && String(value).trim() !== '';
+  const val = element('dd', hasValue ? String(value) : 'Not added');
+  if (!hasValue) val.classList.add('is-empty');
+  row.append(element('dt', label), val);
+  return row;
+}
+
+function computeCompleteness(record) {
+  const checks = [
+    record.name, record.mobile, record.dateOfBirth,
+    record.email, record.addressLine, record.city, record.postalCode,
+    record.emergencyContactName, record.emergencyContactPhone,
+    record.bloodGroup, record.allergies, record.insuranceProvider,
+  ];
+  return Math.round((checks.filter(v => v !== null && v !== undefined && String(v).trim() !== '').length / checks.length) * 100);
+}
+
+function profilePayloadFrom(record, overrides = {}) {
+  return {
+    email: record.email ?? '',
+    preferredLanguage: record.preferredLanguage || 'English',
+    addressLine: record.addressLine ?? '',
+    city: record.city ?? '',
+    state: record.state ?? '',
+    postalCode: record.postalCode ?? '',
+    emergencyContactName: record.emergencyContactName ?? '',
+    emergencyContactRelation: record.emergencyContactRelation ?? '',
+    emergencyContactPhone: record.emergencyContactPhone ?? '',
+    bloodGroup: record.bloodGroup ?? '',
+    heightCm: record.heightCm ?? '',
+    weightKg: record.weightKg ?? '',
+    allergies: record.allergies ?? '',
+    chronicConditions: record.chronicConditions ?? '',
+    currentMedications: record.currentMedications ?? '',
+    pastSurgeries: record.pastSurgeries ?? '',
+    insuranceProvider: record.insuranceProvider ?? '',
+    insurancePolicyNumber: record.insurancePolicyNumber ?? '',
+    abhaId: record.abhaId ?? '',
+    smsOptIn: Boolean(record.smsOptIn),
+    whatsappOptIn: Boolean(record.whatsappOptIn),
+    ...overrides,
+  };
+}
+
+function renderProfileSummary(profile, record) {
+  profile.replaceChildren();
+  for (const [label, key] of [['Full name', 'name'], ['Patient ID', 'patientId'], ['Age', 'age'], ['Sex / gender', 'gender'], ['Phone', 'mobile']]) {
+    const field = document.createElement('div');
+    field.append(element('dt', label), element('dd', String(record[key] ?? 'Not recorded')));
+    profile.append(field);
+  }
+}
+
+function renderProfileEditor(container, initial, { activeSection = null, feedback = '' } = {}) {
+  container.querySelector('.profile-editor')?.remove();
+  const root = document.createElement('div');
+  root.className = 'profile-editor';
+
+  const progressRow = document.createElement('div');
+  progressRow.className = 'profile-completeness-row';
+  const pct = computeCompleteness(initial);
+  const labelRow = document.createElement('div');
+  labelRow.className = 'profile-completeness-label';
+  labelRow.append(element('span', 'Profile completeness'), element('strong', pct + '%'));
+  const track = document.createElement('div');
+  track.className = 'profile-completeness-track';
+  const fill = document.createElement('div');
+  fill.className = 'profile-completeness-fill';
+  fill.style.width = pct + '%';
+  track.append(fill);
+  progressRow.append(labelRow, track);
+  root.append(progressRow);
+
+  const grid = document.createElement('div');
+  grid.className = 'profile-sections';
+
+  const formatAddress = r => [r.addressLine, r.city, r.state, r.postalCode].map(s => String(s ?? '').trim()).filter(Boolean).join(', ');
+  const formatEmergency = r => r.emergencyContactName ? [r.emergencyContactName, r.emergencyContactRelation].filter(Boolean).join(' · ') : '';
+  const formatMeasurements = r => [r.heightCm ? `${r.heightCm} cm` : '', r.weightKg ? `${r.weightKg} kg` : ''].filter(Boolean).join(' · ');
+  const formatAlerts = r => [r.smsOptIn ? 'SMS' : '', r.whatsappOptIn ? 'WhatsApp' : ''].filter(Boolean).join(', ') || 'Off';
+
+  const saveSection = async (overrides, statusEl, saveBtn, cancelBtn) => {
+    saveBtn.disabled = true;
+    cancelBtn.disabled = true;
+    statusEl.className = 'profile-save-status';
+    statusEl.textContent = 'Saving…';
+    try {
+      const response = await fetch('/auth/profile', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          ...(window.swagatCsrf ? { 'x-csrf-token': window.swagatCsrf } : {}),
+        },
+        body: JSON.stringify(profilePayloadFrom(initial, overrides)),
+      });
+      const updated = await response.json();
+      if (!response.ok) throw Error(updated.message || 'Could not save changes.');
+      renderProfileSummary(container.querySelector('dl'), updated);
+      renderProfileEditor(container, updated, { activeSection: null, feedback: 'Changes saved to your hospital record.' });
+    } catch (error) {
+      statusEl.className = 'profile-save-status is-error';
+      statusEl.textContent = error.message;
+      saveBtn.disabled = false;
+      cancelBtn.disabled = false;
+    }
+  };
+
+  const defs = [
+    {
+      id: 'contact',
+      title: 'Contact & address',
+      viewRows: [['Email', initial.email], ['Preferred language', initial.preferredLanguage || 'English'], ['Address', formatAddress(initial)]],
+      buildForm(form) {
+        const g = document.createElement('div');
+        g.className = 'profile-section-grid';
+        g.append(
+          makeField({ label: 'Email address', name: 'email', type: 'email', value: initial.email ?? '', placeholder: 'name@example.com', maxLength: 120 }),
+          makeField({ tag: 'select', label: 'Preferred language', name: 'preferredLanguage', value: initial.preferredLanguage || 'English', options: LANGUAGES }),
+          makeField({ label: 'Street address', name: 'addressLine', value: initial.addressLine ?? '', placeholder: 'House no., street, locality', maxLength: 200, span2: true }),
+          makeField({ label: 'City', name: 'city', value: initial.city ?? '', placeholder: 'City', maxLength: 80 }),
+          makeField({ label: 'State', name: 'state', value: initial.state ?? '', placeholder: 'State', maxLength: 80 }),
+          makeField({ label: 'PIN / postal code', name: 'postalCode', value: initial.postalCode ?? '', placeholder: 'e.g. 400001', maxLength: 20 }),
+        );
+        form.append(g);
+        return () => {
+          const fd = new FormData(form);
+          return { email: fd.get('email'), preferredLanguage: fd.get('preferredLanguage'), addressLine: fd.get('addressLine'), city: fd.get('city'), state: fd.get('state'), postalCode: fd.get('postalCode') };
+        };
+      },
+    },
+    {
+      id: 'emergency',
+      title: 'Emergency contact',
+      viewRows: [['Contact', formatEmergency(initial)], ['Phone number', initial.emergencyContactPhone]],
+      buildForm(form) {
+        const g = document.createElement('div');
+        g.className = 'profile-section-grid';
+        g.append(
+          makeField({ label: 'Contact full name', name: 'emergencyContactName', value: initial.emergencyContactName ?? '', placeholder: 'Full name', maxLength: 120, span2: true }),
+          makeField({ tag: 'select', label: 'Relationship', name: 'emergencyContactRelation', value: initial.emergencyContactRelation ?? '', options: RELATIONS }),
+          makeField({ label: 'Phone number', name: 'emergencyContactPhone', type: 'tel', value: initial.emergencyContactPhone ?? '', placeholder: '+91 98765 43210', maxLength: 30 }),
+        );
+        form.append(g);
+        return () => {
+          const fd = new FormData(form);
+          return { emergencyContactName: fd.get('emergencyContactName'), emergencyContactRelation: fd.get('emergencyContactRelation'), emergencyContactPhone: fd.get('emergencyContactPhone') };
+        };
+      },
+    },
+    {
+      id: 'medical',
+      title: 'Medical summary',
+      viewRows: [['Blood group', initial.bloodGroup], ['Height · weight', formatMeasurements(initial)], ['Allergies', initial.allergies], ['Conditions', initial.chronicConditions], ['Medications', initial.currentMedications], ['Past surgeries', initial.pastSurgeries]],
+      buildForm(form) {
+        const g = document.createElement('div');
+        g.className = 'profile-section-grid';
+        g.append(
+          makeField({ tag: 'select', label: 'Blood group', name: 'bloodGroup', value: initial.bloodGroup ?? '', options: BLOOD_GROUPS }),
+          makeField({ label: 'Height (cm)', name: 'heightCm', type: 'number', value: initial.heightCm ?? '', placeholder: 'e.g. 170', min: 30, max: 260, step: 0.1 }),
+          makeField({ label: 'Weight (kg)', name: 'weightKg', type: 'number', value: initial.weightKg ?? '', placeholder: 'e.g. 68', min: 1, max: 400, step: 0.1 }),
+          makeField({ tag: 'textarea', label: 'Known allergies', name: 'allergies', value: initial.allergies ?? '', placeholder: 'Medications, food — or "None known"', maxLength: 400, span2: true }),
+          makeField({ tag: 'textarea', label: 'Ongoing conditions', name: 'chronicConditions', value: initial.chronicConditions ?? '', placeholder: 'e.g. Hypertension, diabetes', maxLength: 400, span2: true }),
+          makeField({ tag: 'textarea', label: 'Current medications', name: 'currentMedications', value: initial.currentMedications ?? '', placeholder: 'Name and dosage if known', maxLength: 400, span2: true }),
+          makeField({ tag: 'textarea', label: 'Past surgeries', name: 'pastSurgeries', value: initial.pastSurgeries ?? '', placeholder: 'Procedure and year', maxLength: 400, span2: true }),
+        );
+        form.append(g);
+        return () => {
+          const fd = new FormData(form);
+          return { bloodGroup: fd.get('bloodGroup'), heightCm: fd.get('heightCm'), weightKg: fd.get('weightKg'), allergies: fd.get('allergies'), chronicConditions: fd.get('chronicConditions'), currentMedications: fd.get('currentMedications'), pastSurgeries: fd.get('pastSurgeries') };
+        };
+      },
+    },
+    {
+      id: 'coverage',
+      title: 'Insurance & updates',
+      viewRows: [['ABHA / Health ID', initial.abhaId], ['Insurance provider', initial.insuranceProvider], ['Policy number', initial.insurancePolicyNumber], ['Appointment alerts', formatAlerts(initial)]],
+      buildForm(form) {
+        const g = document.createElement('div');
+        g.className = 'profile-section-grid';
+        g.append(
+          makeField({ label: 'ABHA / Health ID (optional)', name: 'abhaId', value: initial.abhaId ?? '', placeholder: '14-digit ABHA ID', maxLength: 40, span2: true }),
+          makeField({ label: 'Insurance provider', name: 'insuranceProvider', value: initial.insuranceProvider ?? '', placeholder: 'Insurer / TPA name', maxLength: 120 }),
+          makeField({ label: 'Policy number', name: 'insurancePolicyNumber', value: initial.insurancePolicyNumber ?? '', placeholder: 'Policy ID', maxLength: 80 }),
+        );
+        const toggles = document.createElement('div');
+        toggles.className = 'profile-toggles';
+        toggles.append(
+          makeToggle({ label: 'SMS updates', hint: 'Reminders & schedule changes', name: 'smsOptIn', checked: initial.smsOptIn }),
+          makeToggle({ label: 'WhatsApp updates', hint: 'Confirmations & delay alerts', name: 'whatsappOptIn', checked: initial.whatsappOptIn }),
+        );
+        form.append(g, toggles);
+        return () => {
+          const fd = new FormData(form);
+          return { abhaId: fd.get('abhaId'), insuranceProvider: fd.get('insuranceProvider'), insurancePolicyNumber: fd.get('insurancePolicyNumber'), smsOptIn: form.querySelector('input[name="smsOptIn"]').checked, whatsappOptIn: form.querySelector('input[name="whatsappOptIn"]').checked };
+        };
+      },
+    },
+  ];
+
+  for (const def of defs) {
+    const isEditing = activeSection === def.id;
+    const card = document.createElement('section');
+    card.className = 'profile-section' + (isEditing ? ' is-editing' : '');
+    const head = document.createElement('header');
+    head.className = 'profile-section-head';
+    head.append(element('h3', def.title));
+    if (!isEditing) {
+      const editBtn = element('button', 'Edit');
+      editBtn.type = 'button';
+      editBtn.className = 'profile-edit-btn';
+      editBtn.onclick = () => renderProfileEditor(container, initial, { activeSection: def.id });
+      head.append(editBtn);
+    }
+    card.append(head);
+    if (isEditing) {
+      const form = document.createElement('form');
+      form.className = 'profile-section-form';
+      form.noValidate = true;
+      const collect = def.buildForm(form);
+      const bar = document.createElement('div');
+      bar.className = 'profile-inline-actions';
+      const status = element('span', '');
+      status.className = 'profile-save-status';
+      status.setAttribute('role', 'status');
+      const btns = document.createElement('div');
+      btns.className = 'profile-save-actions';
+      const cancel = element('button', 'Cancel');
+      cancel.type = 'button';
+      cancel.className = 'secondary';
+      cancel.onclick = () => renderProfileEditor(container, initial, { activeSection: null });
+      const save = element('button', 'Save');
+      save.type = 'submit';
+      btns.append(cancel, save);
+      bar.append(status, btns);
+      form.append(bar);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        void saveSection(collect(), status, save, cancel);
+      });
+      card.append(form);
+    } else {
+      const dl = document.createElement('dl');
+      dl.className = 'profile-kv-list';
+      for (const [label, value] of def.viewRows) dl.append(buildDisplayRow(label, value));
+      card.append(dl);
+    }
+    grid.append(card);
+  }
+  root.append(grid);
+
+  const foot = element('p', feedback || 'Name, date of birth, and registered phone are verified by reception. Select Edit on any card to update your details.');
+  foot.className = 'profile-footnote' + (feedback ? ' is-saved' : '');
+  root.append(foot);
+  container.append(root);
+}
+
 export async function loadPatientRecord() {
+  const container = document.querySelector('#patient-details');
   const profile = document.querySelector('#patient-details dl');
   const directory = document.querySelector('#patient-directory > div');
   try {
     const record = await read('/auth/profile');
-    profile.replaceChildren();
-    for (const [label,key] of [['Full name','name'],['Patient ID','patientId'],['Age','age'],['Sex / gender','gender'],['Phone','mobile']]) {
-      const field = document.createElement('div');
-      field.append(element('dt',label),element('dd',record[key]));
-      profile.append(field);
-    }
+    renderProfileSummary(profile, record);
+    renderProfileEditor(container, record);
   } catch (error) { profile.nextElementSibling.setAttribute('role','alert'); profile.nextElementSibling.textContent=error.message; }
   try {
     const [rows,departments,doctors] = await Promise.all([read('/hospital-directory'),read('/patient-api/directory/departments'),read('/patient-api/directory/doctors')]);
