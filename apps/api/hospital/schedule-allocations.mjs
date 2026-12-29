@@ -43,7 +43,50 @@ export function createScheduleAllocations(pool,reject){
     }
     return changes;
   }
+  async function recordChanges(db,proposed,actorId){
+    for(const row of proposed)await db.query('UPDATE swagat_slots SET allocation_status=$2,allocated_patient_id=$3,allocation_version=allocation_version+1 WHERE slot_id=$1',[row.slot_id,row.booking_status,row.patient_id||null]);
+    await db.query('INSERT INTO swagat_events(event_id,payload) VALUES(gen_random_uuid()::text,$1)',[{type:'schedule.synced',actorId,changedSlots:proposed.length,occurredAt:new Date().toISOString()}]);
+  }
+  async function sheetBaseline(sourceId,db=pool){
+    const result=await db.query('SELECT revision,sheet_rows FROM swagat_google_schedule_baselines WHERE source_id=$1',[sourceId]);
+    return result.rows[0]??null;
+  }
   return {
+    async googleSheetRevision(sourceId){
+      return (await sheetBaseline(sourceId))?.revision??'0';
+    },
+    async syncGoogleSheetEdits({sourceId,expectedRevision,csv}){
+      const rows=parse(csv);
+      const latest=Object.fromEntries(rows.map(row=>[row.slot_id,[row.booking_status,row.patient_id]]));
+      return transaction(pool,async db=>{
+        await db.query('SELECT pg_advisory_xact_lock(821027)');
+        const baseline=await sheetBaseline(sourceId,db);
+        if((baseline?.revision??'0')!==expectedRevision)return {changedSlots:0,stale:true};
+        if(!baseline){
+          await db.query('INSERT INTO swagat_google_schedule_baselines(source_id,sheet_rows) VALUES($1,$2)',[sourceId,latest]);
+          return {changedSlots:0,initialized:true};
+        }
+        const edited=new Set(rows.filter(row=>{
+          const previous=baseline.sheet_rows[row.slot_id];
+          return !previous||previous[0]!==row.booking_status||previous[1]!==row.patient_id;
+        }).map(row=>row.slot_id));
+        if(!edited.size)return {changedSlots:0};
+        // Match the manual sync's lock order and validate against the live database.
+        await db.query('SELECT slot_id FROM swagat_slots ORDER BY slot_id FOR UPDATE');
+        const state=await snapshot(db);
+        const existing=new Map(state.allocations.map(row=>[row.slot_id,row]));
+        const merged=rows.map(row=>{
+          if(edited.has(row.slot_id))return row;
+          const saved=existing.get(row.slot_id);
+          if(!saved)reject(409,'SLOT_UNKNOWN','A roster slot is missing.');
+          return {...row,booking_status:saved.allocation_status,patient_id:saved.allocated_patient_id??''};
+        });
+        const proposed=await changes(db,merged,state);
+        if(proposed.length)await recordChanges(db,proposed,'google-sheets-auto-sync');
+        await db.query('UPDATE swagat_google_schedule_baselines SET revision=revision+1,sheet_rows=$2 WHERE source_id=$1',[sourceId,latest]);
+        return {changedSlots:proposed.length};
+      });
+    },
     async hospitalOverview(){
       const state=await snapshot();const byId=new Map(state.allocations.map(r=>[r.slot_id,r]));const appById=new Map(state.appointments.map(r=>[r.slot_id,r]));
       const {rows:events}=await pool.query('SELECT sequence,payload FROM swagat_events ORDER BY sequence DESC LIMIT 50');
@@ -85,8 +128,7 @@ export function createScheduleAllocations(pool,reject){
         const state=await snapshot(db);
         if(body.validationToken!==hash({rows,state}))reject(409,'VALIDATION_STALE','Availability changed. Validate again.');
         const proposed=await changes(db,rows,state);
-        for(const row of proposed)await db.query('UPDATE swagat_slots SET allocation_status=$2,allocated_patient_id=$3,allocation_version=allocation_version+1 WHERE slot_id=$1',[row.slot_id,row.booking_status,row.patient_id||null]);
-        await db.query('INSERT INTO swagat_events(event_id,payload) VALUES(gen_random_uuid()::text,$1)',[{type:'schedule.synced',actorId:actor.id,changedSlots:proposed.length,occurredAt:new Date().toISOString()}]);
+        await recordChanges(db,proposed,actor.id);
         return {synced:true,changedSlots:proposed.length};
       });
     },

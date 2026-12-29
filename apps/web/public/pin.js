@@ -1,4 +1,6 @@
 import {mountPatientNotifications} from './patient-notifications.js';
+import { watchScheduleAvailability } from './schedule-availability-watch.js';
+
 const apiOrigin = window.SWAGAT_API_ORIGIN || '/patient-api';
 const status = document.querySelector('#status');
 let session;
@@ -119,7 +121,19 @@ function appointmentMetaRow(label, value, isTime = false) {
   return row;
 }
 
-function renderDiagnosticPicker(container, { order, appointments, current, doctors, departments = [], path, change }) {
+const openDiagnosticPickers=new Map();
+void watchScheduleAvailability({onChange:async()=>{
+  for(const [container,entry] of openDiagnosticPickers){
+    if(!container.isConnected||entry.current!==session)openDiagnosticPickers.delete(container);
+  }
+  if([...openDiagnosticPickers.values()].some(entry=>entry.busy))return false;
+  await Promise.all([...openDiagnosticPickers.values()].map(entry=>entry.refresh()));
+}});
+
+function renderDiagnosticPicker(container, options) {
+  const {order, appointments, current, doctors, departments=[], path, change}=options;
+  const entry={current,busy:true,refresh:()=>renderDiagnosticPicker(container,options)};
+  openDiagnosticPickers.set(container,entry);
   container.replaceChildren();
   const loading = document.createElement('p');
   loading.className = 'diagnostic-hint';
@@ -331,7 +345,8 @@ function renderDiagnosticPicker(container, { order, appointments, current, docto
 
             btn.append(times, meta);
             btn.addEventListener('click', async () => {
-              if (session !== current || !window.confirm(confirmText)) return;
+              if (session !== current || entry.busy || !window.confirm(confirmText)) return;
+              entry.busy=true;
               btn.disabled = true;
               try {
                 await api(path + (change ? '/review/reschedule' : '/book'), {
@@ -344,7 +359,7 @@ function renderDiagnosticPicker(container, { order, appointments, current, docto
               } catch (error) {
                 if (session === current) showError(error);
                 btn.disabled = false;
-              }
+              } finally {entry.busy=false;}
             });
             grid.append(btn);
           }
@@ -385,7 +400,7 @@ function renderDiagnosticPicker(container, { order, appointments, current, docto
         err.textContent = error.message || 'Could not load available times.';
         container.append(err);
       }
-    }
+    } finally {entry.busy=false;}
   })();
 }
 

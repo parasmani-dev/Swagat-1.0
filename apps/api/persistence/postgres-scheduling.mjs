@@ -43,6 +43,7 @@ export async function createPostgresScheduling(pool, slots, patients, staff, ada
     await setup.query(await readFile(new URL('./015-patient-pin.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./019-whatsapp-assistant.sql', import.meta.url), 'utf8'));
     await setup.query(await readFile(new URL('./020-patient-profile.sql', import.meta.url), 'utf8'));
+    await setup.query(await readFile(new URL('./021-google-schedule-baseline.sql', import.meta.url), 'utf8'));
     await setup.query('INSERT INTO swagat_slots (slot_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING', [[...slots, ...diagnosticSlots].map(slot => slot.slotId)]);
     for (const patient of patients) {
       await setup.query(`INSERT INTO swagat_patients (patient_id, name, mobile, date_of_birth, gender, whatsapp_opt_in)

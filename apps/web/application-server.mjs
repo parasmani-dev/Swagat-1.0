@@ -8,6 +8,7 @@ import {callingConfiguration} from './voice-gateway.mjs';
 import {createExotelHandoff} from './exotel-handoff.mjs';
 import {createApplicationWhatsApp} from './whatsapp-runtime.mjs';
 import {createGoogleSchedulePull} from './google-schedule-sheet.mjs';
+import {createGoogleScheduleAutoSync} from './google-schedule-auto-sync.mjs';
 
 const json=(response,status,body)=>response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(body));
 async function readJson(request){if(!request.headers['content-type']?.startsWith('application/json'))throw new AccountError(415,'JSON_REQUIRED','Send JSON.');let length=0;const chunks=[];for await(const chunk of request){length+=chunk.length;if(length>8192)throw new AccountError(413,'TOO_LARGE','Request is too large.');chunks.push(chunk);}try{const value=JSON.parse(Buffer.concat(chunks).toString());if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;}catch{throw new AccountError(400,'INVALID_JSON','Send a JSON object.');}}
@@ -24,11 +25,16 @@ export async function startApplication({env=process.env,pool:testPool,clock,goog
  const port=Number(env.PORT??env.WEB_PORT??4173);if(!Number.isInteger(port)||port<0||port>65535)throw Error('Invalid PORT.');
  if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
  if(env.SUPERVISOR_SETUP_CODE&&env.SUPERVISOR_SETUP_CODE.length<32)throw Error('SUPERVISOR_SETUP_CODE must have at least 32 characters.');
+ const pullGoogleSchedule=createGoogleSchedulePull(env,{fetcher:googleFetch});
+ const googleAutoEnabled=env.SWAGAT_GOOGLE_SHEET_AUTO_SYNC==='true';
+ const googlePollSeconds=Number(env.SWAGAT_GOOGLE_SHEET_POLL_SECONDS||30);
+ if(googleAutoEnabled&&(!pullGoogleSchedule||!Number.isInteger(googlePollSeconds)||googlePollSeconds<15||googlePollSeconds>3600)){
+  throw Error('Google auto-sync needs a configured sheet and a poll interval of 15–3600 seconds.');
+ }
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
  const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
- const pullGoogleSchedule=createGoogleSchedulePull(env,{fetcher:googleFetch});
- let internal,server,browserVoice,whatsapp;
+ let internal,server,browserVoice,whatsapp,googleAutoSync;
  const cookieName=local?'swagat_session':'__Host-swagat-session';
  const cookie=(token,expired=false)=>`${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired?0:3600}${local?'':'; Secure'}`;
  const cookieToken=request=>{const value=request.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='));return value?.slice(cookieName.length+1);};
@@ -39,6 +45,13 @@ export async function startApplication({env=process.env,pool:testPool,clock,goog
   const serviceToken=randomBytes(32).toString('base64url');
   internal=await createPostgresApi({pool,serviceToken,verificationProvider:{async start(){throw Error('Use account login.');},async verify(){return false;}},authenticateSession:accounts.authenticate,canAssignExotel:exotel.canAssign,...(clock?{clock}:env.SWAGAT_DEMO_CLOCK?{clock:()=>Date.parse(env.SWAGAT_DEMO_CLOCK)}:{})});
   await accounts.migrate();
+  if(googleAutoEnabled){
+   const {createScheduleAllocations}=await import('../api/hospital/schedule-allocations.mjs');
+   const reject=(status,code,message)=>{throw new AccountError(status,code,message);};
+   googleAutoSync=createGoogleScheduleAutoSync({pull:pullGoogleSchedule,
+    allocations:createScheduleAllocations(pool,reject),sourceId:env.SWAGAT_GOOGLE_SHEET_ID+':'+env.SWAGAT_GOOGLE_SHEET_GID,
+    intervalMs:googlePollSeconds*1000});
+  }
   if(demoAccountsEnabled){const {provisionDemoAccounts}=await import('../api/persistence/demo-accounts.mjs');await provisionDemoAccounts(pool);}
   const supervisorExists=(await pool.query("SELECT 1 FROM swagat_accounts WHERE role='supervisor' AND (NOT is_demo OR $1) LIMIT 1",[demoAccountsEnabled||sixDigitDemo])).rowCount>0;
   if(!supervisorExists && !env.SUPERVISOR_SETUP_CODE)throw Error('Set SUPERVISOR_SETUP_CODE to at least 32 characters to create the first supervisor.');
@@ -58,12 +71,16 @@ export async function startApplication({env=process.env,pool:testPool,clock,goog
    try{
     if(path==='/webhooks/whatsapp'&&whatsapp)return await whatsapp.webhook(request,response);
     if(path==='/health'&&request.method==='GET'){await pool.query('SELECT 1');return json(response,200,{ok:true,service:'swagat-application',backendConfigured:true,calling:browserVoice.enabled?'deployed-voice':'placeholder'});}
-    if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',googleSchedulePull:Boolean(pullGoogleSchedule),calling:browserVoice.enabled?'deployed-voice':'placeholder'});
+    if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',googleSchedulePull:Boolean(pullGoogleSchedule),googleScheduleAutoSync:Boolean(googleAutoSync),calling:browserVoice.enabled?'deployed-voice':'placeholder'});
     if(path==='/patient-mode'&&request.method==='GET')return json(response,200,{authMode:'accounts',patientPin:false,profile:'care',diagnostics:true,mode:'postgres',...(clock||env.SWAGAT_DEMO_CLOCK?{referenceTime:new Date(clock?clock():Date.parse(env.SWAGAT_DEMO_CLOCK)).toISOString()}:{})});
     if(path==='/auth/config'&&request.method==='GET')return json(response,200,await accounts.config());
     if(path==='/index.html'&&request.method==='GET')return response.writeHead(302,{Location:'/patient'}).end();
     if(path==='/triage'&&request.method==='GET')return response.writeHead(302,{Location:'/nurse'}).end();
     const token=cookieToken(request),session=token?await accounts.context(token):null;
+    if(path==='/schedule/availability-version'&&request.method==='GET'&&googleAutoSync){
+     if(!session)throw new AccountError(401,'AUTH_REQUIRED','Sign in to continue.');
+     return json(response,200,{revision:await googleAutoSync.revision(),...(session.user.role==='supervisor'?{error:googleAutoSync.error()}: {})});
+    }
     if(path==='/v1/staff/schedule/google-sheet'){
      if(request.method!=='POST')return json(response,405,{message:'Method not allowed.'});
      if(!session)throw new AccountError(401,'AUTH_REQUIRED','Sign in to continue.');
@@ -199,6 +216,7 @@ export async function startApplication({env=process.env,pool:testPool,clock,goog
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,env.HOST??'0.0.0.0',resolve);});
   whatsapp?.start();
-  let stopped;return {server,accounts,stop(){return stopped??=(async()=>{browserVoice.shutdown();await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});await whatsapp?.stop();await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();})();}};
- }catch(error){browserVoice?.shutdown();await whatsapp?.stop();if(server?.listening)await new Promise(resolve=>server.close(resolve));if(internal?.listening)await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();throw error;}
+  googleAutoSync?.start();
+  let stopped;return {server,accounts,stop(){return stopped??=(async()=>{browserVoice.shutdown();await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});await googleAutoSync?.stop();await whatsapp?.stop();await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();})();}};
+ }catch(error){browserVoice?.shutdown();await googleAutoSync?.stop();await whatsapp?.stop();if(server?.listening)await new Promise(resolve=>server.close(resolve));if(internal?.listening)await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();throw error;}
 }

@@ -105,4 +105,54 @@ test('authorized pull and sync change PostgreSQL availability in both browser an
   assert.equal(overview.data.slots.find(slot=>slot.slot_id===slotId).booking_status,'blocked');
   assert.equal(await contains(browser),false);
   assert.equal(await contains(voice),false);
+
+  const {createScheduleAllocations}=await import('../apps/api/hospital/schedule-allocations.mjs');
+  const allocations=createScheduleAllocations(db,(status,code,message)=>{throw Object.assign(new Error(message),{status,code});});
+  const {createGoogleScheduleAutoSync}=await import('../apps/web/google-schedule-auto-sync.mjs');
+  const values=sheetRows();
+  const editedId='DOC-001-2026-12-28-1130';
+  const existingManualId='DOC-001-2026-12-28-1200';
+  const appBookedId='DOC-001-2026-12-28-1230';
+  const mark=(id,status)=>{values.find(row=>row[0]===id)[keys.indexOf('booking_status')]=status;};
+  await db.query("UPDATE swagat_slots SET allocation_status='blocked' WHERE slot_id=$1",[existingManualId]);
+  const booking=await request('/patient-api/appointments',{slotId:appBookedId,confirmedByPatient:true},patient,{'idempotency-key':randomUUID()});
+  assert.equal(booking.status,201,JSON.stringify(booking.data));
+  const sourceId='test-sheet:1496706560';
+  let finish;
+  const firstPoll=new Promise(resolve=>{finish=resolve;});
+  const worker=createGoogleScheduleAutoSync({
+    pull:async()=>scheduleSheetCsv(values,sourceRows),sourceId,intervalMs:60000,
+    allocations:{
+      googleSheetRevision:allocations.googleSheetRevision,
+      async syncGoogleSheetEdits(input){try{return await allocations.syncGoogleSheetEdits(input);}finally{finish();}},
+    },
+  });
+  worker.start();
+  try{await firstPoll;}finally{await worker.stop();}
+  assert.equal(await worker.revision(),'1');
+  const state=async id=>(await db.query('SELECT allocation_status FROM swagat_slots WHERE slot_id=$1',[id])).rows[0].allocation_status;
+  assert.equal(await state(existingManualId),'blocked');
+  assert.equal(await state(editedId),'available');
+  const apply=expectedRevision=>allocations.syncGoogleSheetEdits({sourceId,expectedRevision,csv:scheduleSheetCsv(values,sourceRows).csv});
+
+  mark(editedId,'unavailable');
+  assert.deepEqual(await apply('1'),{changedSlots:1});
+  assert.equal(await state(editedId),'blocked');
+  assert.equal(await state(existingManualId),'blocked');
+  assert.deepEqual(await apply('1'),{changedSlots:0,stale:true});
+  const lookup='/slots?doctorId=DOC-001';
+  assert(!(await request('/patient-api'+lookup,undefined,patient)).data.some(row=>row.slotId===editedId));
+  assert(!(await request('/browser-voice/internal/api',{callId:claimed.data.callId,method:'GET',path:lookup},null,voiceHeaders)).data.some(row=>row.slotId===editedId));
+
+  mark(appBookedId,'unavailable');
+  mark(editedId,'available');
+  await assert.rejects(apply('2'),{code:'APP_RESERVATION'});
+  assert.equal(await state(editedId),'blocked');
+  assert.equal(await state(appBookedId),'available');
+  const appointments=await request('/patient-api/appointments',undefined,patient);
+  assert(appointments.data.some(item=>item.appointmentId===booking.data.appointmentId&&item.status==='CONFIRMED'));
+  assert.equal(await worker.revision(),'2');
+  mark(appBookedId,'available');
+  assert.deepEqual(await apply('2'),{changedSlots:1});
+  assert.equal(await state(editedId),'available');
 });

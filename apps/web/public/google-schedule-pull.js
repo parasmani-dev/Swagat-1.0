@@ -1,4 +1,5 @@
 import { accountRequest } from './account-auth.js';
+import { watchScheduleAvailability } from './schedule-availability-watch.js';
 
 export async function installGoogleSchedulePull() {
   const download = document.getElementById('download');
@@ -43,3 +44,19 @@ export async function installGoogleSchedulePull() {
 }
 
 void installGoogleSchedulePull();
+const autoStatus=document.createElement('p');
+autoStatus.setAttribute('role','status');
+document.querySelector('#preview')?.before(autoStatus);
+void watchScheduleAvailability({
+  onChange(){
+    const refresh=document.getElementById('refresh');
+    if(!refresh||refresh.disabled)return false;
+    return refresh.onclick?.();
+  },
+  onStatus({revision,error}){
+    const message=error
+      ? 'Auto-sync could not apply the latest sheet. No pending edits were saved ('+error+'). Correct the sheet or check Render settings.'
+      : revision==='0'?'Waiting for the first Google Sheets read.':'Google Sheets auto-sync is active.';
+    if(autoStatus.textContent!==message)autoStatus.textContent=message;
+  },
+});
