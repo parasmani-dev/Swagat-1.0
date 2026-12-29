@@ -504,6 +504,65 @@ body.is-auth .ds-content,.is-auth .ds-content{max-width:900px;margin:0 auto}
 .ds-brand i svg{display:block;width:16px;height:16px}
 .brand .mark svg{display:block;width:22px;height:22px}
 
+/* Hide auth forms and workspace views while session check / role switch is in progress */
+html.session-pending #auth,html.session-pending #auth-card,html.session-pending #nurse-auth,html.session-pending .view,html.session-pending #appointments{display:none!important}
+
+/* Unified minimalist pattern for Supervisor (Reception) & Nurse (Care Team) pages */
+body[data-workspace=reception] .ds-content .heading small,body[data-workspace=nurse] .ds-content .heading small{font:500 10.5px/1.3 var(--mono);letter-spacing:.08em;color:var(--muted)}
+body[data-workspace=reception] .metrics .metric strong,body[data-workspace=nurse] .metrics .metric strong{font-family:var(--serif);font-weight:400;font-size:36px;line-height:1.1;letter-spacing:-.03em;margin-top:8px}
+body[data-workspace=reception] .panel>h3,body[data-workspace=nurse] .panel>h3{font-family:var(--serif);font-weight:500;font-size:20px;margin:0 0 8px}
+
+/* Nurse & Supervisor queue cards: matching 3-part card anatomy */
+.request-card{background:#fff;border:1px solid var(--border);border-radius:16px;padding:22px;display:flex;flex-direction:column;gap:14px;box-shadow:0 1px 2px rgba(17,17,17,.03)}
+.request-topline{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.request-topline small{font:500 10px/1.3 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);background:var(--surface-subtle);border:1px solid var(--border);border-radius:6px;padding:3px 8px}
+.request-topline .badge{background:var(--cat-sand-bg);border:1px solid var(--cat-sand-border);color:var(--cat-sand);font:500 10.5px/1.2 var(--mono);padding:4px 10px;border-radius:999px}
+.request-topline .badge.urgent{background:var(--cat-rose-bg);border:1px solid var(--cat-rose-border);color:var(--cat-rose)}
+.request-card h2{margin:0;font-family:var(--serif);font-weight:500;font-size:22px;line-height:1.2;color:var(--ink)}
+.request-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px 16px;margin:12px 0 0;padding:12px 14px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:10px}
+.request-facts>div{min-width:0}
+.request-facts dt{font:500 10px/1.3 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 3px}
+.request-facts dd{margin:0;font:500 13px/1.4 var(--display);color:var(--ink);overflow-wrap:anywhere}
+.request-card>button{margin-top:auto;align-self:flex-start}
+
+/* Nurse & Reception disclosure components */
+.care-disclosure{background:var(--surface-subtle);border:1px solid var(--border);border-radius:12px;padding:0 16px;margin:12px 0}
+.care-disclosure>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;list-style:none;cursor:pointer}
+.care-disclosure>summary::-webkit-details-marker{display:none}
+.disclosure-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.disclosure-copy strong{font:500 13px/1.3 var(--display);color:var(--ink)}
+.disclosure-copy small{font:11px/1.35 var(--mono);color:var(--muted)}
+.disclosure-chevron{width:24px;height:24px;border-radius:50%;border:1px solid var(--border);background:#fff;display:grid;place-items:center;font:15px/1 var(--display);color:var(--muted);flex:none}
+.care-disclosure[open]>.disclosure-body{padding:0 0 14px;border-top:1px solid var(--border)}
+#resolved-requests{grid-column:1/-1;background:var(--surface-subtle);border:1px solid var(--border);border-radius:16px;padding:4px 20px;margin:8px 0 0}
+#resolved-requests>.disclosure-body{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:14px;padding:16px 0 20px}
+
+/* Nurse Exotel phone duty toggle card */
+#phone-duty{background:#fff;border:1px solid var(--border);border-radius:14px;padding:16px 20px;margin:0 0 20px;box-shadow:0 1px 2px rgba(17,17,17,.03)}
+#phone-duty label{display:flex;align-items:center;gap:10px;margin:0;font:500 14px/1.3 var(--display);color:var(--ink);cursor:pointer}
+#phone-duty input[type=checkbox]{width:16px;height:16px;margin:0;flex:none}
+#phone-duty-status{margin:6px 0 0;font:12px/1.4 var(--mono);color:var(--muted)}
+
+/* Reception handoff cards & account access panel */
+#handoff-list{gap:16px}
+.handoff-card{border-radius:16px;padding:22px;background:#fff;border:1px solid var(--border);box-shadow:0 1px 2px rgba(17,17,17,.03)}
+.handoff-card h4{font-family:var(--serif);font-weight:500;font-size:21px;line-height:1.22}
+.handoff-action{padding-top:14px;border-top:1px solid var(--border);align-items:flex-end}
+.handoff-action label{margin:0;font:500 11px/1.3 var(--mono);color:var(--muted)}
+.handoff-action .sw-select{margin:6px 0 0}
+.handoff-action button{min-height:42px}
+#account-management{border:1px solid var(--border);border-radius:16px;padding:24px;background:#fff}
+#account-management form{max-width:560px;display:grid;gap:4px}
+#account-management form>button{justify-self:start;margin-top:12px}
+#account-management #invitation-result{margin-top:16px;padding:14px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:12px}
+#account-management #invitation-result input{margin:8px 0 0;background:#fff}
+.ds-content #cases{grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:16px}
+#schedule hr{border-top:1px solid var(--border);margin:28px 0}
+#schedule .filters{gap:14px}
+#roster{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:14px}
+#roster .roster-card{border-radius:14px;background:#fff;border:1px solid var(--border)}
+#roster .roster-card summary strong{font-family:var(--serif);font-weight:500;font-size:22px}
+
 /* Clean browser-calling card */
 .portal-calling{background:#fff;border:1px solid var(--border);border-radius:16px;box-shadow:0 1px 2px rgba(17,17,17,.035);margin:0 0 24px}
 .portal-calling-heading{padding:24px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
