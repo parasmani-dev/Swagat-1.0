@@ -1,7 +1,7 @@
 import {renderDirectory,disclosure} from './portal-records.js';
 import {createHandoffAlert} from './handoff-alert.js';
 const notifyHandoffs=createHandoffAlert('OPEN','New triage request');
-import {mountAccountAuth,installAccountManagement} from './account-auth.js';
+import {mountAccountAuth,installAccountManagement} from './account-auth.js?v=auto-logout';
 let data=null,csv='',validationToken='',handoffs=[],exotelNurses=[];
 const $=id=>document.getElementById(id),escape=text=>String(text??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const clock=iso=>new Date(iso).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'});

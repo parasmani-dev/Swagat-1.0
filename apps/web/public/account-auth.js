@@ -1,5 +1,6 @@
 import {navIcon} from './nav-icons.js';
-export async function accountRequest(path,{method='GET',body}={}){const response=await fetch(path,{method,credentials:'same-origin',headers:{...(body?{'content-type':'application/json'}:{}),...(window.swagatCsrf?{'x-csrf-token':window.swagatCsrf}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();if(!response.ok)throw Object.assign(new Error(result.message??'Request failed.'),{status:response.status});return result;}
+export async function accountRequest(path,{method='GET',body}={}){const response=await fetch(path,{method,cache:'no-store',credentials:'same-origin',headers:{...(body?{'content-type':'application/json'}:{}),...(window.swagatCsrf?{'x-csrf-token':window.swagatCsrf}:{})},...(body?{body:JSON.stringify(body)}:{})});const result=await response.json();if(!response.ok)throw Object.assign(new Error(result.message??'Request failed.'),{status:response.status});return result;}
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
 const workspacePicker='/workspaces.html#workspaces';
 export async function accountLogout(redirectPath=workspacePicker){
  try{
@@ -14,7 +15,7 @@ export async function accountLogout(redirectPath=workspacePicker){
 export async function mountAccountAuth({role,container,onSession}){
  const ready=()=>document.documentElement.classList.remove('session-pending');
  try {
- let config;try{const response=await fetch('/auth/config');if(!response.ok)return false;config=await response.json();if(config.mode!=='accounts')return false;}catch{return false;}
+ let config;try{const response=await fetch('/auth/config',{cache:'no-store'});if(!response.ok)return false;config=await response.json();if(config.mode!=='accounts')return false;}catch{return false;}
  window.swagatAccountMode=true;let register=false;
  const params=new URLSearchParams(location.hash.slice(1));const invitation=params.get('invite')||'';if(invitation){register=true;history.replaceState(null,'',location.pathname+location.search);}
  const roleName={patient:'patient',supervisor:'supervisor',triage:'nurse'}[role];
@@ -56,38 +57,22 @@ export async function mountAccountAuth({role,container,onSession}){
  }
  window.swagatCsrf=result.csrfToken;
  if(result.user.role!==role){
-  container.hidden=false;
-  container.replaceChildren();
-  const heading=document.createElement('h2');
-  heading.className='ds-auth-heading';
-  heading.textContent='Switch workspaces?';
-  const description=document.createElement('p');
-  description.className='ds-description';
-  description.textContent='Sign out of your current workspace to sign in as '+(role==='supervisor'?'a supervisor':'a '+roleName)+'.';
-  const confirm=document.createElement('button');
-  confirm.type='button';
-  confirm.textContent='Sign out and continue';
-  const keepSession=document.createElement('a');
-  keepSession.className='ds-button secondary';
-  keepSession.href={patient:'/patient',supervisor:'/reception',triage:'/nurse'}[result.user.role];
-  keepSession.textContent='Return to current workspace';
-  const message=document.createElement('p');
-  message.setAttribute('role','alert');
-  confirm.onclick=async()=>{
-   confirm.disabled=true;
-   message.textContent='';
-   try{
-    await accountRequest('/auth/logout',{method:'POST',body:{}});
-    window.swagatCsrf=null;window.swagatAccountUser=null;
-    for(const key of ['swagat.reception.view','swagat1.supervisor','swagat1.nurse.accessToken'])sessionStorage.removeItem(key);
-    render();
-    container.querySelector('input')?.focus();
-   }catch(error){
-    message.textContent='Could not switch workspaces. '+error.message;
-    confirm.disabled=false;
+  try{
+   await accountRequest('/auth/logout',{method:'POST',body:{}});
+  }catch(error){
+   if(error.status!==401){
+    container.hidden=false;
+    container.replaceChildren();
+    const message=document.createElement('p');message.setAttribute('role','alert');message.textContent='Could not switch workspaces. Refresh to try again. '+error.message;
+    container.append(message);
+    return true;
    }
-  };
-  container.append(heading,description,confirm,keepSession,message);
+  }
+  window.swagatCsrf=null;window.swagatAccountUser=null;
+  for(const key of ['swagat.reception.view','swagat1.supervisor','swagat1.nurse.accessToken'])sessionStorage.removeItem(key);
+  render();
+  container.querySelector('.ds-description').textContent='You have been signed out of your previous workspace. Sign in with your '+roleName+' credentials to continue.';
+  container.querySelector('input')?.focus();
   return true;
  }
  window.swagatAccountUser=result.user;
@@ -99,6 +84,7 @@ export async function mountAccountAuth({role,container,onSession}){
  else{
   try{await onSession(result.user);if(signOut)signOut.hidden=false;}
   catch(error){const status=document.querySelector('#status,#queue-status');if(status)status.textContent=error.message;if(signOut)signOut.hidden=false;}
+  window.dispatchEvent(new Event('swagat-account-ready'));
  }
  return true;
  }finally{ready();}

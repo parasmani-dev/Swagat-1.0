@@ -1,4 +1,4 @@
-import {mountAccountAuth} from './account-auth.js';
+import {mountAccountAuth} from './account-auth.js?v=auto-logout';
 import {createHandoffAlert} from './handoff-alert.js';
 const notifyAssigned=createHandoffAlert('ASSIGNED','New nurse assignment');
 const queue=document.getElementById('cases'),status=document.getElementById('queue-status'),refresh=document.getElementById('refresh');

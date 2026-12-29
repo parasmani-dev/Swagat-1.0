@@ -1,4 +1,4 @@
-import { accountRequest } from './account-auth.js';
+import { accountRequest } from './account-auth.js?v=auto-logout';
 
 export async function watchScheduleAvailability({ onChange, onStatus }){
   try{

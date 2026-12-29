@@ -1,4 +1,4 @@
-import { accountRequest } from './account-auth.js';
+import { accountRequest } from './account-auth.js?v=auto-logout';
 import { watchScheduleAvailability } from './schedule-availability-watch.js';
 
 export async function installGoogleSchedulePull() {
