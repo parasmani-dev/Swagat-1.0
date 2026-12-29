@@ -609,7 +609,17 @@ export async function createPostgresApi({ connectionString = process.env.DATABAS
     const { createDiagnosticScheduling } = await import('./hospital/diagnostic-scheduling.mjs');
     const adapter = createSyntheticHospitalAdapter(pool, [...fixture.slots, ...diagnosticSlots], clock);
     const scheduling = await createPostgresScheduling(pool, fixture.slots, fixture.patients, staff, adapter, reject, clock);
-    if(authenticateSession)access.authenticate=async(token,role)=>{const actor=await authenticateSession(token,role);if(!actor)reject(403,'FORBIDDEN','This account cannot perform the action.');return actor;};
+    if(authenticateSession){
+      const authenticateInternalService=access.authenticate.bind(access);
+      access.authenticate=async(token,role)=>{
+        // Service routes retain their private token check; browser accounts never
+        // grant service access. All patient/staff roles still require an account.
+        if(role==='service')return authenticateInternalService(token,role);
+        const actor=await authenticateSession(token,role);
+        if(!actor)reject(403,'FORBIDDEN','This account cannot perform the action.');
+        return actor;
+      };
+    }
     const diagnostics = createDiagnosticScheduling(pool, adapter, diagnosticSlots, reject, clock, fixture.slots);
     const { createReportDelayNotifications } = await import('./hospital/report-delay-notifications.mjs');
     const reportDelays = createReportDelayNotifications(pool, reject);

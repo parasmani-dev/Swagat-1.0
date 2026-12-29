@@ -6,6 +6,7 @@ import {createAccountStore,AccountError} from '../api/persistence/accounts.mjs';
 import {createBrowserVoice} from './browser-voice.mjs';
 import {callingConfiguration} from './voice-gateway.mjs';
 import {createExotelHandoff} from './exotel-handoff.mjs';
+import {createApplicationWhatsApp} from './whatsapp-runtime.mjs';
 
 const json=(response,status,body)=>response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(body));
 async function readJson(request){if(!request.headers['content-type']?.startsWith('application/json'))throw new AccountError(415,'JSON_REQUIRED','Send JSON.');let length=0;const chunks=[];for await(const chunk of request){length+=chunk.length;if(length>8192)throw new AccountError(413,'TOO_LARGE','Request is too large.');chunks.push(chunk);}try{const value=JSON.parse(Buffer.concat(chunks).toString());if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;}catch{throw new AccountError(400,'INVALID_JSON','Send a JSON object.');}}
@@ -25,7 +26,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
  const pool=testPool??new (await import('pg')).Pool({connectionString:env.DATABASE_URL,max:5,connectionTimeoutMillis:10000,idleTimeoutMillis:30000});
  const onPoolError=()=>console.error('Database connection unavailable.');pool.on('error',onPoolError);
  const accounts=createAccountStore(pool,{setupCode:env.SUPERVISOR_SETUP_CODE??'',allowSixDigitDemoPasswords:sixDigitDemo,demoAccountsEnabled});
- let internal,server,browserVoice;
+ let internal,server,browserVoice,whatsapp;
  const cookieName=local?'swagat_session':'__Host-swagat-session';
  const cookie=(token,expired=false)=>`${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${expired?0:3600}${local?'':'; Secure'}`;
  const cookieToken=request=>{const value=request.headers.cookie?.split(';').map(x=>x.trim()).find(x=>x.startsWith(cookieName+'='));return value?.slice(cookieName.length+1);};
@@ -42,6 +43,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
   if(env.SWAGAT_DEMO_CLOCK&&!Number.isFinite(Date.parse(env.SWAGAT_DEMO_CLOCK)))throw Error('SWAGAT_DEMO_CLOCK must be an ISO timestamp.');
   await new Promise((resolve,reject)=>{internal.once('error',reject);internal.listen(0,'127.0.0.1',resolve);});
   const apiOrigin='http://127.0.0.1:'+internal.address().port;
+  whatsapp=createApplicationWhatsApp({env,apiOrigin,serviceToken,pool});
   browserVoice=createBrowserVoice({env,accounts,apiOrigin,serviceToken,origin,readJson,json});
   const phoneNumber=env.SWAGAT_RECEPTION_PHONE??'080 4027 0332';
   const web=createWebHandler({patientApiOrigin:apiOrigin,phoneNumber,environment:'production',
@@ -52,6 +54,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
    response.setHeader('X-Content-Type-Options','nosniff');response.setHeader('Cache-Control','no-store');response.setHeader('Referrer-Policy','same-origin');response.setHeader('Permissions-Policy','microphone=(), camera=(), geolocation=()');response.setHeader('X-Frame-Options','SAMEORIGIN');
    const path=request.url.split('?')[0];
    try{
+    if(path==='/webhooks/whatsapp'&&whatsapp)return await whatsapp.webhook(request,response);
     if(path==='/health'&&request.method==='GET'){await pool.query('SELECT 1');return json(response,200,{ok:true,service:'swagat-application',backendConfigured:true,calling:browserVoice.enabled?'deployed-voice':'placeholder'});}
     if(path==='/frontend-config'&&request.method==='GET')return json(response,200,{environment:'production',backendConfigured:true,authMode:'accounts',calling:browserVoice.enabled?'deployed-voice':'placeholder'});
     if(path==='/patient-mode'&&request.method==='GET')return json(response,200,{authMode:'accounts',patientPin:false,profile:'care',diagnostics:true,mode:'postgres',...(clock||env.SWAGAT_DEMO_CLOCK?{referenceTime:new Date(clock?clock():Date.parse(env.SWAGAT_DEMO_CLOCK)).toISOString()}:{})});
@@ -177,6 +180,7 @@ export async function startApplication({env=process.env,pool:testPool,clock}={})
    }catch(error){if(error instanceof AccountError)return json(response,error.status,{code:error.code,message:error.message});console.error('Application request failed',error.code??error.name);if(!response.headersSent)return json(response,503,{message:'Service temporarily unavailable. Please try again.'});response.destroy();}
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,env.HOST??'0.0.0.0',resolve);});
-  let stopped;return {server,accounts,stop(){return stopped??=(async()=>{browserVoice.shutdown();await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();})();}};
- }catch(error){browserVoice?.shutdown();if(server?.listening)await new Promise(resolve=>server.close(resolve));if(internal?.listening)await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();throw error;}
+  whatsapp?.start();
+  let stopped;return {server,accounts,stop(){return stopped??=(async()=>{browserVoice.shutdown();await new Promise(resolve=>{server.close(resolve);server.closeIdleConnections();});await whatsapp?.stop();await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();})();}};
+ }catch(error){browserVoice?.shutdown();await whatsapp?.stop();if(server?.listening)await new Promise(resolve=>server.close(resolve));if(internal?.listening)await new Promise(resolve=>internal.close(resolve));pool.off('error',onPoolError);if(!testPool)await pool.end();throw error;}
 }

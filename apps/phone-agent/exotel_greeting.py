@@ -16,8 +16,10 @@ import wave
 from collections import deque
 from contextlib import suppress
 from time import monotonic
+from pathlib import Path
 from urllib.request import Request, urlopen
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Response, WebSocket, WebSocketDisconnect
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -36,8 +38,8 @@ from pipecat.transports.websocket.fastapi import (
 )
 from pipecat.workers.runner import WorkerRunner
 from vosk import KaldiRecognizer, Model, SetLogLevel
-from demo_booking import COMMANDS, DemoBooking, speak
-from realtime_directory import VoiceDirectory
+from demo_booking import AccountBooking, COMMANDS, DemoBooking, speak
+from realtime_directory import VoiceDirectory, prepare_openers
 from patient_pin import PatientKeypad
 from phone_handoff import PhoneHandoff
 from visit_navigation import reports_current_chest_symptoms
@@ -203,7 +205,16 @@ def create_app(
     patient_pin: bool = False,
     synthetic: bool = False,
     phone_handoff: PhoneHandoff | None = None,
+    account_booking: AccountBooking | None = None,
+    hold_message: bytes = b"",
+    hold_music: bytes = b"",
+    openers=None,
 ) -> FastAPI:
+    if account_booking:
+        if not demo_booking or not voice_keys or patient_pin or model or not demo_callers or len(demo_callers) != 1:
+            raise ValueError("Account booking requires Sarvam and one mapped demo caller.")
+        if enable_handoff and (not phone_handoff or phone_handoff.origin != account_booking.origin):
+            raise ValueError("Account handoff requires the same portal origin and a dedicated token.")
     if patient_pin and not synthetic:
         raise ValueError("PIN booking requires synthetic telephony.")
     if patient_pin and (not voice_keys or not demo_booking or demo_callers is not None):
@@ -285,7 +296,29 @@ def create_app(
                 return phone_handoff.accepted(case_id, call_id)
             return triage_accepted(case_id, call_id, api_port)
 
+        async def play_hold_audio():
+            # Leave time for the initial reply, then pace playback so acceptance can stop it promptly.
+            await asyncio.sleep(5)
+            while True:
+                if not hold_music:
+                    await asyncio.sleep(8)
+                for recording in (hold_music, hold_message):
+                    for offset in range(0, len(recording), BYTES_PER_CHUNK):
+                        chunk = recording[offset:offset + BYTES_PER_CHUNK]
+                        await worker.queue_frame(OutputAudioRawFrame(chunk, SAMPLE_RATE, 1))
+                        await asyncio.sleep(len(chunk) / (2 * SAMPLE_RATE))
+
         async def wait_for_nurse(case_id: str, call_id: str) -> None:
+            playback = asyncio.create_task(play_hold_audio()) if hold_message else None
+            try:
+                await poll_for_nurse(case_id, call_id)
+            finally:
+                if playback:
+                    playback.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await playback
+
+        async def poll_for_nurse(case_id: str, call_id: str) -> None:
             deadline = monotonic() + HANDOFF_WAIT_SECONDS
             while monotonic() < deadline:
                 await asyncio.sleep(1)
@@ -308,7 +341,8 @@ def create_app(
             if not call_id:
                 return False
             previous = requested_calls.get(call_id)
-            if previous and (previous == "emergency" or phrase != "emergency"):
+            priorities = {"routine": 0, "urgent": 1, "emergency": 2}
+            if previous and priorities.get(phrase, 0) <= priorities.get(previous, 0):
                 return transfer_task is not None
             # Reserve before posting so repeat speech or a reconnect cannot create a second case.
             requested_calls[call_id] = phrase
@@ -316,9 +350,10 @@ def create_app(
                 case_id = await asyncio.to_thread(create_case, call_id, phrase)
                 logger.info("Created a supervisor case for a phone help request.")
                 if enable_handoff:
-                    if transfer_task:
-                        transfer_task.cancel()
-                    transfer_task = asyncio.create_task(wait_for_nurse(case_id, call_id))
+                    if not transfer_task or not phone_handoff:
+                        if transfer_task:
+                            transfer_task.cancel()
+                        transfer_task = asyncio.create_task(wait_for_nurse(case_id, call_id))
                 return True
             except OSError:
                 logger.warning("Could not confirm a phone handoff was queued.")
@@ -359,12 +394,15 @@ def create_app(
             ),
         )
         processors = [transport.input()]
+        voice = None
         if not limited:
             processors.extend([VADProcessor(vad_analyzer=SileroVADAnalyzer()), InterruptOnSpeech()])
-            if voice_keys:
-                processors.append(VoiceDirectory(*voice_keys, api_port, can_book,
-                                                 submit_case if enable_handoff else None, patient_id, keypad,
-                                                 emergency if enable_handoff else None))
+            if voice_keys and (not account_booking or can_book):
+                voice = VoiceDirectory(*voice_keys, api_port, can_book,
+                                       submit_case if enable_handoff else None, patient_id, keypad,
+                                       emergency if enable_handoff and not account_booking else None,
+                                       account_booking, openers)
+                processors.append(voice)
             elif model is not None:
                 booking = DemoBooking(api_port, patient_id) if can_book else None
                 processors.append(PhoneConversation(model, submit_case, booking))
@@ -378,6 +416,9 @@ def create_app(
             idle_timeout_secs=90 if enable_handoff else 30,
         )
 
+        if voice:
+            voice.finish_call = worker.stop_when_done
+
         @transport.event_handler("on_client_connected")
         async def play_greeting(_transport, _client):
             if limited:
@@ -385,6 +426,12 @@ def create_app(
                 await worker.queue_frame(OutputAudioRawFrame(rate_limit_audio + bytes(BYTES_PER_CHUNK * 5), SAMPLE_RATE, 1))
                 await worker.stop_when_done()
             else:
+                if account_booking and not can_book:
+                    await worker.queue_frame(OutputAudioRawFrame(greeting, SAMPLE_RATE, 1))
+                    await worker.stop_when_done()
+                    return
+                if account_booking and voice:
+                    voice.preparing = voice.create_task(voice.prepare_account())
                 await worker.queue_frame(OutputAudioRawFrame(greeting, SAMPLE_RATE, 1))
 
         @transport.event_handler("on_client_disconnected")
@@ -398,6 +445,11 @@ def create_app(
         try:
             await runner.run()
         finally:
+            if account_booking and voice:
+                try:
+                    await asyncio.to_thread(voice.booking.close_account)
+                except (OSError, ValueError):
+                    logger.warning("Account session cleanup failed. Session expiry applies.")
             if keypad:
                 try:
                     await asyncio.to_thread(keypad.close)
@@ -420,12 +472,20 @@ if __name__ == "__main__":
     parser.add_argument("--demo-booking", action="store_true", help="Enable synthetic booking with Windows speech synthesis")
     parser.add_argument("--rate-limit-audio", help="Path to the WAV played when a caller exceeds five calls per minute")
     parser.add_argument("--sarvam", action="store_true", help="Sarvam and OpenAI hospital conversation")
+    parser.add_argument("--account-booking", action="store_true", help="Use one mapped demo account on the HTTPS portal")
     parser.add_argument("--patient-pin", action="store_true", help="Reserved for synthetic protocol tests")
     options = parser.parse_args()
-    handoff_origin = os.environ.get("SWAGAT_PHONE_HANDOFF_ORIGIN", "")
+    account = None
+    if options.account_booking:
+        try:
+            account = AccountBooking(os.environ["SWAGAT_BOOKING_ORIGIN"], os.environ["SWAGAT_BOOKING_PASSWORD"])
+        except (KeyError, ValueError):
+            parser.error("Set the HTTPS booking origin and demo account password.")
+    handoff_origin = account.origin if account else os.environ.get("SWAGAT_PHONE_HANDOFF_ORIGIN", "")
     handoff_secret = os.environ.get("SWAGAT_EXOTEL_HANDOFF_TOKEN", "")
     try:
-        phone_handoff = PhoneHandoff(handoff_origin, handoff_secret) if handoff_origin or handoff_secret else None
+        phone_handoff = (PhoneHandoff(handoff_origin, handoff_secret)
+                         if handoff_secret or (handoff_origin and not account) else None)
     except ValueError as error:
         parser.error(str(error))
     if options.patient_pin:
@@ -447,7 +507,17 @@ if __name__ == "__main__":
     route_token = os.environ.get("EXOTEL_GREETING_ROUTE_TOKEN", "")
     if len(route_token) < 24 or not route_token.isascii() or not route_token.isalnum():
         parser.error("Set EXOTEL_GREETING_ROUTE_TOKEN to a random alphanumeric value of at least 24 characters.")
-    if options.demo_booking:
+    if account:
+        if not options.demo_booking or not options.sarvam or not demo_callers or len(demo_callers) != 1:
+            parser.error("Use --demo-booking --sarvam and one mapped demo caller for account booking.")
+        if options.handoff:
+            if not phone_handoff:
+                parser.error("Account handoff requires a dedicated portal token.")
+            try:
+                phone_handoff.verify()
+            except (OSError, ValueError):
+                parser.error("Portal handoff verification failed.")
+    if options.demo_booking and not account:
         if not demo_callers:
             parser.error("Set SWAGAT_DEMO_CALLER_MAP for synthetic caller sessions.")
         port = int(os.environ.get("MOCK_API_PORT", "4100"))
@@ -457,6 +527,19 @@ if __name__ == "__main__":
             parser.error("Handset booking demos require the Care mock API with PIN booking disabled.")
     SetLogLevel(-1)
     model = Model(model_path=options.vosk_model) if options.vosk_model else None
+    openers = None
+    hold_message = hold_music = b""
+    if account and os.getenv("SWAGAT_LOW_LATENCY") == "1":
+        async def warm_prompts():
+            async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+                return await prepare_openers(client, sarvam)
+        openers = asyncio.run(warm_prompts())
+    if account and options.handoff:
+        folder = Path(options.greeting).parent
+        hold_message = load_greeting(str(folder / "hold-message.wav"))
+        music = folder / "hold-music.wav"
+        if music.is_file():
+            hold_music = load_greeting(str(music))
     uvicorn.run(
         create_app(
             load_greeting(options.greeting), route_token,
@@ -466,6 +549,10 @@ if __name__ == "__main__":
             demo_callers=demo_callers,
             voice_keys=(key, sarvam) if options.sarvam else None,
             phone_handoff=phone_handoff,
+            account_booking=account,
+            openers=openers,
+            hold_message=hold_message,
+            hold_music=hold_music,
             outcome_token=os.environ.get("SWAGAT_TRANSFER_OUTCOME_TOKEN", ""),
             rate_limit_audio=load_greeting(options.rate_limit_audio) if options.rate_limit_audio else None,
         ),

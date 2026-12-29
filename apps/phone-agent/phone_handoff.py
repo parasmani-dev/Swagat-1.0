@@ -26,9 +26,15 @@ class PhoneHandoff:
             except ValueError:
                 raise OSError('Phone handoff returned an invalid result.') from None
 
+    def verify(self):
+        request = Request(self.origin + '/exotel-handoff/status', headers={'X-Swagat-Handoff': self.secret})
+        with self.opener.open(request, timeout=4) as response:
+            if json.load(response).get('enabled') is not True:
+                raise ValueError('Portal handoff is disabled.')
+
     def create_case(self, call_id, phrase):
         result = self.request('request', {
-            'callId': call_id, 'priority': 'EMERGENCY' if phrase == 'emergency' else 'ROUTINE',
+            'callId': call_id, 'priority': {'emergency': 'EMERGENCY', 'urgent': 'SENSITIVE'}.get(phrase, 'ROUTINE'),
         })
         if not isinstance(result, dict) or not result.get('caseId'):
             raise OSError('Phone handoff did not return a case.')
